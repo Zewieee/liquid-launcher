@@ -14,6 +14,15 @@ public final class MediaSources {
         for (int i=0;i<ids.length;i++) if (states[i]==2) return i;
         return ids.length==0 ? -1 : 0;
     }
+    public static int choose(String[] ids, int[] states, boolean[] hasTitle, String preferred) {
+        if (hasTitle == null || hasTitle.length != ids.length) return choose(ids, states, preferred);
+        for (int i=0;i<ids.length;i++) if (ids[i].equals(preferred)) return i;
+        for (int i=0;i<ids.length;i++) if (states[i]==3 && hasTitle[i]) return i;
+        for (int i=0;i<ids.length;i++) if ((states[i]==6 || states[i]==8) && hasTitle[i]) return i;
+        for (int i=0;i<ids.length;i++) if (states[i]==2 && hasTitle[i]) return i;
+        for (int i=0;i<ids.length;i++) if (hasTitle[i]) return i;
+        return choose(ids, states, preferred);
+    }
     public static boolean supports(long actions, int key, boolean playing) {
         if (key==87) return (actions & 32)!=0;
         if (key==88) return (actions & 16)!=0;

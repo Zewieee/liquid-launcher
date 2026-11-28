@@ -266,6 +266,15 @@ final class MochyMediaBrowser {
                 borrowed = candidate; break;
             }
         }
+        if (borrowed == null) {
+            try {
+                android.media.MediaDescription desc = metadata.getDescription();
+                Bitmap icon = desc == null ? null : desc.getIconBitmap();
+                if (icon != null && !icon.isRecycled() && icon.getWidth() > 0 && icon.getHeight() > 0) {
+                    borrowed = icon;
+                }
+            } catch (RuntimeException ignored) {}
+        }
         StringBuilder identity = new StringBuilder(packageName).append('\n').append(title).append('\n').append(artist)
             .append('\n').append(album).append('\n').append(duration).append('\n')
             .append(first(metadata, MediaMetadata.METADATA_KEY_MEDIA_ID));

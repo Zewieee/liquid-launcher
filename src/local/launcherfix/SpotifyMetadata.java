@@ -45,18 +45,25 @@ final class SpotifyMetadata {
      */
     static final class DirectHub {
         private static volatile DirectHub instance;
+        final SystemMediaSessions system;
         final MochyMediaBrowser direct;
         final GenericMediaBrowser generic;
         private final Handler main = new Handler(Looper.getMainLooper());
+        private final LinkedHashSet<Runnable> systemHolders = new LinkedHashSet<>();
         private final LinkedHashSet<Runnable> directHolders = new LinkedHashSet<>();
         private final LinkedHashSet<Runnable> genericHolders = new LinkedHashSet<>();
+        private final Runnable delayedStopSystem;
         private final Runnable delayedStopDirect;
         private final Runnable delayedStopGeneric;
 
         private DirectHub(Context appContext) {
             Runnable dispatch = this::notifyHolders;
+            system = new SystemMediaSessions(appContext, dispatch);
             direct = new MochyMediaBrowser(appContext, dispatch);
             generic = new GenericMediaBrowser(appContext, dispatch);
+            delayedStopSystem = () -> {
+                if (systemHolders.isEmpty()) system.stop();
+            };
             delayedStopDirect = () -> {
                 if (directHolders.isEmpty()) direct.stop();
             };
@@ -80,9 +87,12 @@ final class SpotifyMetadata {
         static DirectHub peek() { return instance; }
 
         private void notifyHolders() {
-            if (directHolders.isEmpty() && genericHolders.isEmpty()) return;
-            ArrayList<Runnable> targets = new ArrayList<>(directHolders.size() + genericHolders.size());
-            targets.addAll(directHolders);
+            if (systemHolders.isEmpty() && directHolders.isEmpty() && genericHolders.isEmpty()) return;
+            ArrayList<Runnable> targets = new ArrayList<>(systemHolders.size() + directHolders.size() + genericHolders.size());
+            targets.addAll(systemHolders);
+            for (Runnable r : directHolders) {
+                if (!targets.contains(r)) targets.add(r);
+            }
             for (Runnable r : genericHolders) {
                 if (!targets.contains(r)) targets.add(r);
             }
@@ -91,7 +101,18 @@ final class SpotifyMetadata {
             }
         }
 
-        void hold(Runnable listener, boolean wantDirect, boolean wantGeneric) {
+        void hold(Runnable listener, boolean wantSystem, boolean wantDirect, boolean wantGeneric) {
+            if (wantSystem) {
+                main.removeCallbacks(delayedStopSystem);
+                systemHolders.add(listener);
+                system.start();
+            } else {
+                systemHolders.remove(listener);
+                if (systemHolders.isEmpty()) {
+                    main.removeCallbacks(delayedStopSystem);
+                    main.postDelayed(delayedStopSystem, HANDOFF_GRACE_MS);
+                }
+            }
             if (wantDirect) {
                 main.removeCallbacks(delayedStopDirect);
                 directHolders.add(listener);
@@ -117,11 +138,15 @@ final class SpotifyMetadata {
         }
 
         void release(Runnable listener) {
-            hold(listener, false, false);
+            hold(listener, false, false, false);
         }
 
         void trimImmediate() {
             Runnable task = () -> {
+                if (systemHolders.isEmpty()) {
+                    main.removeCallbacks(delayedStopSystem);
+                    system.stop();
+                }
                 if (directHolders.isEmpty()) {
                     main.removeCallbacks(delayedStopDirect);
                     direct.stop();
@@ -196,6 +221,7 @@ final class SpotifyMetadata {
     private volatile long generation;
     private boolean reading, readAgain;
     private final DirectHub hub;
+    private final SystemMediaSessions system;
     private final MochyMediaBrowser direct;
     private final GenericMediaBrowser generic;
     private String revision = "";
@@ -222,7 +248,9 @@ final class SpotifyMetadata {
         WORKER.execute(()->{
             boolean sent=false;
             if(!closed && running && token==generation)try {
-                if(direct.owns(id)) {
+                if (system.owns(id)) {
+                    sent=system.control(id,key);
+                } else if(direct.owns(id)) {
                     sent=direct.control(id,key);
                 } else if (generic.owns(id)) {
                     sent=generic.control(id,key);
@@ -252,6 +280,7 @@ final class SpotifyMetadata {
             if(running && !closed) read();
         };
         hub = DirectHub.obtain(context);
+        system = hub.system;
         direct = hub.direct;
         generic = hub.generic;
     }
@@ -292,38 +321,50 @@ final class SpotifyMetadata {
                 connected = true;
             } catch (Exception unavailable) { response=new Response(); }
             boolean needsDirect=!connected || response.version==2 && response.sources.length==0;
+            boolean needsSystem=needsDirect;
             boolean needsGeneric=false;
             if(needsDirect) {
+                Response systemFallback=null;
                 try {
-                    Response directFallback=null, genericFallback=null;
-                    needsGeneric = requestedSource.isEmpty() || generic.owns(requestedSource);
-                    if (requestedSource.isEmpty() || direct.owns(requestedSource))
-                        directFallback=direct.read(knownRevision,maxDecodeSide);
-                    if (needsGeneric) genericFallback=generic.read(knownRevision,maxDecodeSide,requestedSource);
-                    if (genericFallback != null && (directFallback == null
-                            || genericFallback.playback.playing() && !directFallback.playback.playing())) {
-                        response=genericFallback; connected=true;
-                    } else if (directFallback != null) {
-                        response=directFallback; connected=true;
+                    if (system.isAvailable()) {
+                        systemFallback = system.read(knownRevision, maxDecodeSide, requestedSource);
                     }
-                } catch(Exception unavailable) { needsGeneric=true; }
-                if (needsGeneric && !requestedSource.isEmpty() && !generic.owns(requestedSource)) {
-                    // The selected direct source is not available; let the generic browser reconnect.
-                    response=new Response();
+                } catch (Exception unavailable) {}
+                if (systemFallback != null) {
+                    response = systemFallback;
+                    connected = true;
+                } else {
+                    try {
+                        Response directFallback=null, genericFallback=null;
+                        needsGeneric = requestedSource.isEmpty() || generic.owns(requestedSource);
+                        if (requestedSource.isEmpty() || direct.owns(requestedSource))
+                            directFallback=direct.read(knownRevision,maxDecodeSide);
+                        if (needsGeneric) genericFallback=generic.read(knownRevision,maxDecodeSide,requestedSource);
+                        if (genericFallback != null && (directFallback == null
+                                || genericFallback.playback.playing() && !directFallback.playback.playing())) {
+                            response=mergeSources(genericFallback, directFallback); connected=true;
+                        } else if (directFallback != null) {
+                            response=mergeSources(directFallback, genericFallback); connected=true;
+                        }
+                    } catch(Exception unavailable) { needsGeneric=true; }
+                    if (needsGeneric && !requestedSource.isEmpty() && !generic.owns(requestedSource) && !direct.owns(requestedSource)) {
+                        // The selected direct source is not available; let the generic browser reconnect.
+                        response=new Response();
+                    }
                 }
             }
-            final Response value=response;final boolean available=connected, fallbackNeeded=needsDirect, genericNeeded=needsGeneric;
+            final Response value=response;final boolean available=connected, fallbackNeeded=needsDirect, systemNeeded=needsSystem, genericNeeded=needsGeneric;
             main.post(() -> {
                 reading=false;
                 if (!running || closed) return;
                 if(token!=generation) { main.removeCallbacks(poll); main.post(poll); return; }
                 if(fallbackNeeded) {
-                    hub.hold(onHubChanged, true, genericNeeded);
+                    hub.hold(onHubChanged, systemNeeded, !system.isAvailable(), !system.isAvailable() && genericNeeded);
                 } else {
                     hub.release(onHubChanged);
                 }
                 // Rebinding after a popup closes is pending, not an empty music session.
-                if (fallbackNeeded && (direct.isConnecting() || (genericNeeded && generic.isConnecting()) || readAgain)) {
+                if (fallbackNeeded && !system.isAvailable() && (direct.isConnecting() || (genericNeeded && generic.isConnecting()) || readAgain)) {
                     if (readAgain) main.post(poll);
                     return;
                 }
@@ -343,6 +384,22 @@ final class SpotifyMetadata {
                 }
             });
         });
+    }
+
+    static Response mergeSources(Response primary, Response secondary) {
+        if (primary == null || secondary == null || secondary.sources == null || secondary.sources.length == 0) {
+            return primary;
+        }
+        ArrayList<Source> merged = new ArrayList<>(primary.sources.length + secondary.sources.length);
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (Source s : primary.sources) {
+            if (s != null && seen.add(s.id)) merged.add(s);
+        }
+        for (Source s : secondary.sources) {
+            if (s != null && merged.size() < 16 && seen.add(s.id)) merged.add(s);
+        }
+        primary.sources = merged.toArray(new Source[0]);
+        return primary;
     }
 
     static final class Source {

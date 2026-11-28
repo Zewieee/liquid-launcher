@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo;
 import android.media.MediaMetadata;
 import android.media.browse.MediaBrowser;
 import android.media.session.MediaController;
+import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,36 +19,60 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
- * Multi-source direct fallback for public MediaBrowserService players when the shell bridge is absent.
- * Connects up to 4 prioritized music players concurrently, surfaces all active sources in the
- * source picker, honors manual source selection, and cools down refused non-player services.
+ * Multi-source direct fallback for public AndroidX Media3 (MediaSessionService /
+ * MediaLibraryService) and legacy MediaBrowserService players when neither the shell bridge
+ * nor system NotificationListener access is available.
+ *
+ * Connects up to 6 prioritized music players concurrently, preferring Media3 IMediaSessionService
+ * (with automatic legacy MediaBrowser fallback), strictly honors failure cooldowns to prevent
+ * Binder retry storms, and incrementally reconnects newly opened/uncooled players.
  */
 final class GenericMediaBrowser {
     private static final String MEDIA_BROWSER_ACTION = "android.media.browse.MediaBrowserService";
     private static final String BIND_MEDIA_BROWSER = "android.permission.BIND_MEDIA_BROWSER_SERVICE";
     private static final long CONNECT_TIMEOUT_MS = 4500L;
-    private static final long FAIL_COOLDOWN_MS = 300_000L;
-    private static final int MAX_CANDIDATES = 4;
+    static final long MEDIA_FIRST_COOLDOWN_MS = 15_000L;
+    static final long MEDIA_REPEAT_COOLDOWN_MS = 60_000L;
+    static final long OTHER_COOLDOWN_MS = 300_000L;
+    private static final int MAX_CANDIDATES = 6;
 
     private static volatile String lastConnectedPackage = "";
     private static final Map<String, Long> FAILED_UNTIL = Collections.synchronizedMap(new HashMap<>());
+    private static final Map<String, Integer> FAIL_STREAK = Collections.synchronizedMap(new HashMap<>());
 
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable changed;
     private final ArrayList<Slot> slots = new ArrayList<>();
     private final Map<String, String> sessionIdsByComponent = new HashMap<>();
+    private final Runnable retryTask = () -> {
+        if (this.wanted) reconcile();
+    };
     private volatile List<Entry> liveEntries = Collections.emptyList();
     private long generation;
     private boolean wanted;
+    private long scheduledRetryAt;
+
+    static final class Candidate {
+        final String key;
+        final ServiceInfo service;
+        final String media3Action; // non-null if service exposes Media3 MediaSessionService/MediaLibraryService
+        final boolean hasLegacyBrowser;
+
+        Candidate(String key, ServiceInfo service, String media3Action, boolean hasLegacyBrowser) {
+            this.key = key;
+            this.service = service;
+            this.media3Action = media3Action;
+            this.hasLegacyBrowser = hasLegacyBrowser;
+        }
+    }
 
     private static final class Entry {
         final MediaController controller;
@@ -60,13 +85,14 @@ final class GenericMediaBrowser {
     }
 
     private static final class Slot {
-        final String key;
-        final ServiceInfo service;
+        final Candidate candidate;
+        Media3SessionClient media3;
         MediaBrowser browser;
         Entry entry;
         Runnable timeout;
         boolean connecting;
-        Slot(String key, ServiceInfo service) { this.key = key; this.service = service; }
+        boolean triedLegacyFallback;
+        Slot(Candidate candidate) { this.candidate = candidate; }
     }
 
     GenericMediaBrowser(Context applicationContext, Runnable changed) {
@@ -77,31 +103,23 @@ final class GenericMediaBrowser {
     void start() {
         requireMain();
         wanted = true;
-        if (!slots.isEmpty()) return;
-        List<ServiceInfo> services = discover(context);
-        if (services.isEmpty()) {
-            changed.run();
-            return;
-        }
-        final long attempt = ++generation;
-        for (ServiceInfo service : services) {
-            connectSlot(service, attempt);
-        }
-        if (slots.isEmpty()) changed.run();
+        reconcile();
     }
 
     void stop() {
         requireMain();
         wanted = false;
         generation++;
+        scheduledRetryAt = 0L;
+        main.removeCallbacks(retryTask);
         disconnectAll();
     }
 
     boolean isConnecting() {
         requireMain();
         if (!wanted || !liveEntries.isEmpty()) return false;
-        for (Slot slot : slots) {
-            if (slot.connecting) return true;
+        for (int i = 0; i < slots.size(); i++) {
+            if (slots.get(i).connecting) return true;
         }
         return false;
     }
@@ -125,6 +143,7 @@ final class GenericMediaBrowser {
         ArrayList<Entry> ready = new ArrayList<>(entries.size());
         ArrayList<MediaMetadata> metas = new ArrayList<>(entries.size());
         ArrayList<PlaybackState> states = new ArrayList<>(entries.size());
+        ArrayList<Boolean> hasTitles = new ArrayList<>(entries.size());
         for (int i = 0; i < entries.size(); i++) {
             Entry e = entries.get(i);
             try {
@@ -137,6 +156,7 @@ final class GenericMediaBrowser {
                 ready.add(e);
                 metas.add(m);
                 states.add(s);
+                hasTitles.add(Boolean.TRUE);
             } catch (Exception ignored) {}
         }
         if (ready.isEmpty()) return null;
@@ -144,14 +164,16 @@ final class GenericMediaBrowser {
         int n = ready.size();
         String[] ids = new String[n];
         int[] stateCodes = new int[n];
+        boolean[] titleFlags = new boolean[n];
         SpotifyMetadata.Source[] choices = new SpotifyMetadata.Source[n];
         for (int i = 0; i < n; i++) {
             Entry e = ready.get(i);
             ids[i] = e.id;
             stateCodes[i] = states.get(i).getState();
+            titleFlags[i] = hasTitles.get(i);
             choices[i] = new SpotifyMetadata.Source(e.id, e.packageName, e.label, stateCodes[i]);
         }
-        int chosenIdx = MediaSources.choose(ids, stateCodes, preferredId == null ? "" : preferredId);
+        int chosenIdx = MediaSources.choose(ids, stateCodes, titleFlags, preferredId == null ? "" : preferredId);
         if (chosenIdx < 0 || chosenIdx >= n) return null;
         Entry chosen = ready.get(chosenIdx);
         try {
@@ -161,7 +183,7 @@ final class GenericMediaBrowser {
             if (value != null) {
                 value.sources = choices;
                 lastConnectedPackage = chosen.packageName;
-                FAILED_UNTIL.remove(componentKey(chosen.packageName, chosen.serviceName));
+                clearFailure(componentKey(chosen.packageName, chosen.serviceName));
                 return value;
             }
         } catch (Exception ignored) {}
@@ -196,41 +218,106 @@ final class GenericMediaBrowser {
         } catch (Exception ignored) { return false; }
     }
 
-    private void connectSlot(ServiceInfo service, final long attempt) {
-        final String key = componentKey(service.packageName, service.name);
-        final Slot slot = new Slot(key, service);
+    private void reconcile() {
+        if (!wanted) return;
+        if (slots.size() >= MAX_CANDIDATES) return;
+        long now = SystemClock.elapsedRealtime();
+        long[] nextRetryHolder = new long[]{Long.MAX_VALUE};
+        List<Candidate> fresh = discoverFresh(context, now, nextRetryHolder);
+        if (fresh.isEmpty()) {
+            scheduleNextRetry(nextRetryHolder[0], now);
+            return;
+        }
+        final long attempt = generation == 0L ? ++generation : generation;
+        for (int i = 0; i < fresh.size() && slots.size() < MAX_CANDIDATES; i++) {
+            Candidate candidate = fresh.get(i);
+            if (hasSlot(candidate.key)) continue;
+            connectSlot(candidate, attempt);
+        }
+        scheduleNextRetry(nextRetryHolder[0], now);
+    }
+
+    private void scheduleNextRetry(long nextRetryAt, long now) {
+        if (!wanted || nextRetryAt == Long.MAX_VALUE) return;
+        long delay = Math.max(1000L, nextRetryAt - now);
+        if (scheduledRetryAt > now && scheduledRetryAt <= nextRetryAt) return;
+        scheduledRetryAt = now + delay;
+        main.removeCallbacks(retryTask);
+        main.postDelayed(retryTask, delay);
+    }
+
+    private boolean hasSlot(String key) {
+        for (int i = 0; i < slots.size(); i++) {
+            if (key.equals(slots.get(i).candidate.key)) return true;
+        }
+        return false;
+    }
+
+    private void connectSlot(Candidate candidate, final long attempt) {
+        final Slot slot = new Slot(candidate);
+        slots.add(slot);
+        if (candidate.media3Action != null) {
+            connectMedia3(slot, attempt);
+        } else {
+            connectLegacyBrowser(slot, attempt);
+        }
+    }
+
+    private void connectMedia3(final Slot slot, final long attempt) {
+        slot.connecting = true;
+        ComponentName component = new ComponentName(slot.candidate.service.packageName, slot.candidate.service.name);
+        slot.timeout = () -> {
+            if (!valid(attempt) || !slots.contains(slot) || slot.entry != null) return;
+            fallbackOrDrop(slot, attempt, true);
+        };
+        main.postDelayed(slot.timeout, CONNECT_TIMEOUT_MS);
+        slot.media3 = new Media3SessionClient(context, component, slot.candidate.media3Action,
+            new Media3SessionClient.Callback() {
+                @Override
+                public void onConnected(MediaSession.Token platformToken) {
+                    if (!valid(attempt) || !slots.contains(slot)) return;
+                    attachController(slot, platformToken, attempt, true);
+                }
+
+                @Override
+                public void onDisconnected(boolean rejected) {
+                    if (!valid(attempt) || !slots.contains(slot)) return;
+                    if (slot.entry != null) {
+                        dropSlot(slot, false);
+                    } else {
+                        fallbackOrDrop(slot, attempt, rejected);
+                    }
+                }
+            });
+        slot.media3.connect();
+    }
+
+    private void fallbackOrDrop(Slot slot, long attempt, boolean rejected) {
+        if (slot.timeout != null) { main.removeCallbacks(slot.timeout); slot.timeout = null; }
+        if (slot.media3 != null) {
+            Media3SessionClient old = slot.media3;
+            slot.media3 = null;
+            old.disconnect();
+        }
+        if (slot.candidate.hasLegacyBrowser && !slot.triedLegacyFallback) {
+            slot.triedLegacyFallback = true;
+            connectLegacyBrowser(slot, attempt);
+        } else {
+            dropSlot(slot, rejected);
+        }
+    }
+
+    private void connectLegacyBrowser(final Slot slot, final long attempt) {
+        final ServiceInfo service = slot.candidate.service;
         slot.connecting = true;
         try {
             ComponentName component = new ComponentName(service.packageName, service.name);
             slot.browser = new MediaBrowser(context, component, new MediaBrowser.ConnectionCallback() {
                 @Override public void onConnected() {
                     if (!valid(attempt) || !slots.contains(slot)) return;
-                    slot.connecting = false;
-                    if (slot.timeout != null) { main.removeCallbacks(slot.timeout); slot.timeout = null; }
-                    try {
-                        MediaController controller = new MediaController(context, slot.browser.getSessionToken());
-                        if (!service.packageName.equals(controller.getPackageName())) throw new IllegalStateException("package mismatch");
-                        String id = sessionIdsByComponent.get(key);
-                        if (id == null || !MediaSources.validId(id)) {
-                            id = UUID.randomUUID().toString().replace("-", "");
-                            sessionIdsByComponent.put(key, id);
-                        }
-                        String label = appLabel(context, service.packageName);
-                        final Entry entry = new Entry(controller, id, service.packageName, service.name, label);
-                        entry.callback = new MediaController.Callback() {
-                            @Override public void onMetadataChanged(MediaMetadata value) { if (valid(attempt)) changed.run(); }
-                            @Override public void onPlaybackStateChanged(PlaybackState value) { if (valid(attempt)) changed.run(); }
-                            @Override public void onSessionDestroyed() { if (valid(attempt) && slot.entry == entry) dropSlot(slot, false); }
-                        };
-                        controller.registerCallback(entry.callback, main);
-                        slot.entry = entry;
-                        FAILED_UNTIL.remove(key);
-                        if (controller.getMetadata() != null) lastConnectedPackage = service.packageName;
-                        publishEntries();
-                        changed.run();
-                    } catch (Exception unavailable) {
-                        dropSlot(slot, true);
-                    }
+                    MediaSession.Token token = null;
+                    try { token = slot.browser.getSessionToken(); } catch (Exception ignored) {}
+                    attachController(slot, token, attempt, false);
                 }
                 @Override public void onConnectionSuspended() {
                     if (valid(attempt) && slots.contains(slot)) dropSlot(slot, false);
@@ -244,22 +331,59 @@ final class GenericMediaBrowser {
                     dropSlot(slot, true);
                 }
             };
-            slots.add(slot);
             main.postDelayed(slot.timeout, CONNECT_TIMEOUT_MS);
             slot.browser.connect();
         } catch (Exception unavailable) {
-            markFailed(key);
-            cleanupSlot(slot);
-            slots.remove(slot);
+            dropSlot(slot, true);
+        }
+    }
+
+    private void attachController(final Slot slot, MediaSession.Token token, final long attempt, boolean viaMedia3) {
+        slot.connecting = false;
+        if (slot.timeout != null) { main.removeCallbacks(slot.timeout); slot.timeout = null; }
+        ServiceInfo service = slot.candidate.service;
+        try {
+            if (token == null) throw new IllegalStateException("missing session token");
+            MediaController controller = new MediaController(context, token);
+            if (!service.packageName.equals(controller.getPackageName())) throw new IllegalStateException("package mismatch");
+            String id = sessionIdsByComponent.get(slot.candidate.key);
+            if (id == null || !MediaSources.validId(id)) {
+                id = UUID.randomUUID().toString().replace("-", "");
+                sessionIdsByComponent.put(slot.candidate.key, id);
+            }
+            String label = appLabel(context, service.packageName);
+            final Entry entry = new Entry(controller, id, service.packageName, service.name, label);
+            entry.callback = new MediaController.Callback() {
+                @Override public void onMetadataChanged(MediaMetadata value) { if (valid(attempt)) changed.run(); }
+                @Override public void onPlaybackStateChanged(PlaybackState value) { if (valid(attempt)) changed.run(); }
+                @Override public void onSessionDestroyed() { if (valid(attempt) && slot.entry == entry) dropSlot(slot, false); }
+            };
+            controller.registerCallback(entry.callback, main);
+            slot.entry = entry;
+            clearFailure(slot.candidate.key);
+            if (controller.getMetadata() != null) lastConnectedPackage = service.packageName;
+            android.util.Log.i("GenericMedia", "Connected " + service.packageName + (viaMedia3 ? " (media3)" : " (browser)"));
+            publishEntries();
+            changed.run();
+        } catch (Exception unavailable) {
+            if (viaMedia3) fallbackOrDrop(slot, attempt, true);
+            else dropSlot(slot, true);
         }
     }
 
     private void dropSlot(Slot slot, boolean coolDown) {
-        if (coolDown) markFailed(slot.key);
+        boolean hadEntry = slot.entry != null;
+        if (coolDown) markFailed(slot.candidate.key, slot.candidate.service.packageName);
         cleanupSlot(slot);
         slots.remove(slot);
         publishEntries();
-        changed.run();
+        long now = SystemClock.elapsedRealtime();
+        Long blocked = FAILED_UNTIL.get(slot.candidate.key);
+        if (blocked != null && blocked > now) scheduleNextRetry(blocked, now);
+        // Only notify upstream when an active entry dropped or the last pending connect settled.
+        if (hadEntry || (!isConnecting() && liveEntries.isEmpty())) {
+            changed.run();
+        }
     }
 
     private void cleanupSlot(Slot slot) {
@@ -270,6 +394,9 @@ final class GenericMediaBrowser {
         if (entry != null) {
             try { entry.controller.unregisterCallback(entry.callback); } catch (Exception ignored) {}
         }
+        Media3SessionClient oldM3 = slot.media3;
+        slot.media3 = null;
+        if (oldM3 != null) try { oldM3.disconnect(); } catch (Exception ignored) {}
         MediaBrowser old = slot.browser;
         slot.browser = null;
         if (old != null) try { old.disconnect(); } catch (Exception ignored) {}
@@ -290,9 +417,35 @@ final class GenericMediaBrowser {
         liveEntries = next.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(next);
     }
 
-    private static void markFailed(String key) {
+    static long computeCooldownMs(String pkg, int failCount) {
+        if (!looksLikeMediaPlayer(pkg)) return OTHER_COOLDOWN_MS;
+        return failCount <= 1 ? MEDIA_FIRST_COOLDOWN_MS : MEDIA_REPEAT_COOLDOWN_MS;
+    }
+
+    private static void markFailed(String key, String pkg) {
         if (key == null || key.isEmpty()) return;
-        FAILED_UNTIL.put(key, SystemClock.elapsedRealtime() + FAIL_COOLDOWN_MS);
+        int count;
+        synchronized (FAIL_STREAK) {
+            Integer prev = FAIL_STREAK.get(key);
+            count = (prev == null ? 0 : prev) + 1;
+            FAIL_STREAK.put(key, count);
+        }
+        FAILED_UNTIL.put(key, SystemClock.elapsedRealtime() + computeCooldownMs(pkg, count));
+    }
+
+    private static void clearFailure(String key) {
+        if (key == null || key.isEmpty()) return;
+        FAILED_UNTIL.remove(key);
+        FAIL_STREAK.remove(key);
+    }
+
+    static boolean isCooled(long nowMs, Long blockedUntil) {
+        return blockedUntil != null && nowMs < blockedUntil;
+    }
+
+    static void clearCooldownsForTests() {
+        FAILED_UNTIL.clear();
+        FAIL_STREAK.clear();
     }
 
     private static String componentKey(String pkg, String cls) {
@@ -321,34 +474,69 @@ final class GenericMediaBrowser {
             || lower.contains("kodi") || lower.contains("plex") || lower.contains("jellyfin")
             || lower.contains("symfonium") || lower.contains("musicolet") || lower.contains("poweramp")
             || lower.contains("tidal") || lower.contains("deezer") || lower.contains("soundcloud")
-            || lower.contains("foobar") || lower.contains("aimp") || lower.contains("ytm");
+            || lower.contains("foobar") || lower.contains("aimp") || lower.contains("ytm")
+            || lower.contains("metrolist") || lower.contains("innertune") || lower.contains("outertune")
+            || lower.contains("rimusic") || lower.contains("simpmusic") || lower.contains("vimusic")
+            || lower.contains("auxio") || lower.contains("namida") || lower.contains("gramophone")
+            || lower.contains("smarttube") || lower.contains("youtube") || lower.contains("newpipe");
     }
 
-    private static List<ServiceInfo> discover(Context context) {
-        ArrayList<ServiceInfo> fresh = new ArrayList<>();
-        ArrayList<ServiceInfo> cooled = new ArrayList<>();
-        long now = SystemClock.elapsedRealtime();
-        Intent query = new Intent(MEDIA_BROWSER_ACTION);
-        List<ResolveInfo> found = context.getPackageManager().queryIntentServices(query, PackageManager.MATCH_ALL);
+    private static List<Candidate> discoverFresh(Context context, long now, long[] nextRetryOut) {
+        LinkedHashMap<String, Candidate> merged = new LinkedHashMap<>();
+        String selfPkg = context.getPackageName();
+        PackageManager pm = context.getPackageManager();
+
+        collectAction(pm, Media3SessionClient.SERVICE_ACTION, selfPkg, true, merged);
+        collectAction(pm, Media3SessionClient.LIBRARY_ACTION, selfPkg, true, merged);
+        collectAction(pm, MEDIA_BROWSER_ACTION, selfPkg, false, merged);
+
+        ArrayList<Candidate> fresh = new ArrayList<>();
+        long earliestRetry = Long.MAX_VALUE;
+        for (Candidate c : merged.values()) {
+            Long blocked = FAILED_UNTIL.get(c.key);
+            if (isCooled(now, blocked)) {
+                if (blocked < earliestRetry) earliestRetry = blocked;
+                continue;
+            }
+            fresh.add(c);
+        }
+        if (nextRetryOut != null && nextRetryOut.length > 0) nextRetryOut[0] = earliestRetry;
+        if (fresh.isEmpty()) return Collections.emptyList();
+
+        final List<String> recent = RecentApps.list(context);
+        final String last = lastConnectedPackage;
+        fresh.sort(Comparator
+            .comparingInt((Candidate c) -> packagePriority(c.service.packageName, last, recent, false))
+            .thenComparingInt(c -> c.media3Action != null ? 0 : 1)
+            .thenComparing(c -> c.service.packageName)
+            .thenComparing(c -> c.service.name));
+        return fresh.size() > MAX_CANDIDATES ? new ArrayList<>(fresh.subList(0, MAX_CANDIDATES)) : fresh;
+    }
+
+    private static void collectAction(PackageManager pm, String action, String selfPkg,
+                                      boolean isMedia3, Map<String, Candidate> merged) {
+        List<ResolveInfo> found;
+        try {
+            found = pm.queryIntentServices(new Intent(action), PackageManager.MATCH_ALL);
+        } catch (Exception ignored) {
+            return;
+        }
+        if (found == null) return;
         for (ResolveInfo item : found) {
             ServiceInfo service = item.serviceInfo;
             if (service == null || !service.exported || !MediaSources.validPackage(service.packageName)) continue;
-            if (context.getPackageName().equals(service.packageName) || MochyMediaBrowser.PACKAGE.equals(service.packageName)) continue;
+            if (selfPkg.equals(service.packageName) || MochyMediaBrowser.PACKAGE.equals(service.packageName)) continue;
             if (service.permission != null && !BIND_MEDIA_BROWSER.equals(service.permission)) continue;
-            Long blocked = FAILED_UNTIL.get(componentKey(service.packageName, service.name));
-            if (blocked != null && now < blocked) cooled.add(service);
-            else fresh.add(service);
+            String key = componentKey(service.packageName, service.name);
+            Candidate prev = merged.get(key);
+            if (prev == null) {
+                merged.put(key, new Candidate(key, service, isMedia3 ? action : null, !isMedia3));
+            } else {
+                String m3 = prev.media3Action != null ? prev.media3Action : (isMedia3 ? action : null);
+                boolean legacy = prev.hasLegacyBrowser || !isMedia3;
+                merged.put(key, new Candidate(key, prev.service, m3, legacy));
+            }
         }
-        final List<String> recent = RecentApps.list(context);
-        final String last = lastConnectedPackage;
-        final Set<String> cooledSet = new HashSet<>();
-        for (ServiceInfo s : cooled) cooledSet.add(componentKey(s.packageName, s.name));
-        List<ServiceInfo> chosen = !fresh.isEmpty() ? fresh : cooled;
-        chosen.sort(Comparator
-            .comparingInt((ServiceInfo s) -> packagePriority(s.packageName, last, recent, cooledSet.contains(componentKey(s.packageName, s.name))))
-            .thenComparing(s -> s.packageName)
-            .thenComparing(s -> s.name));
-        return chosen.size() > MAX_CANDIDATES ? new ArrayList<>(chosen.subList(0, MAX_CANDIDATES)) : chosen;
     }
 
     private static String appLabel(Context context, String packageName) {

@@ -2,6 +2,15 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.148] - 2026-11-29
+
+### Multi-Tier Media Discovery & AndroidX Media3 Support
+- **Zero-Dependency AndroidX Media3 Client (`Media3SessionClient`):** Directly binds public `androidx.media3.session.MediaSessionService` / `MediaLibraryService` players (such as BitChord TV 1.10.1+, Metrolist, InnerTune, OuterTune, RiMusic, etc.), performs the standard `IMediaSessionService.connect` handshake, and extracts the platform `MediaSession.Token` (`ConnectionState.FIELD_PLATFORM_TOKEN`) for live metadata & transport controls without requiring legacy `MediaBrowser.onGetRoot()` approval or an ADB bridge.
+- **Direct System `MediaSessionManager` Reader (`SystemMediaSessions`):** Reads all active `MediaSession`s directly inside the launcher on non-low-RAM Android TV devices where `NotificationListenerService` access is enabled, backing off cleanly on low-RAM firmware without log spam.
+- **Eliminated `GenericMediaBrowser` Retry Storm & Merged Direct Sources:** Fixed `GenericMediaBrowser.discover()` immediately retrying cooled-down services (~60/sec Binder loop) and skipping new players when an idle slot existed; added progressive cooldowns (`15s` → `60s` for players, `5m` for non-players), expanded capacity to 6 concurrent players, and merged Mochy + Generic sources into one `Source` picker list.
+- **Title-Aware Session Priority & `CharSequence` Support (`MediaSources`, `SpotifyMediaBridge`, `MochyMediaBrowser`):** Added `MediaSources.choose(..., hasTitle, preferred)` so empty-title idle video sessions never hijack Auto focus from a real music player; switched bridge metadata reads to `getText()` (`CharSequence`-safe) and added `MediaDescription.getIconBitmap()` artwork fallback.
+- **Verification:** Added `Fix148MediaDiscoveryCheck` (30/30 default ART suites passing).
+
 ## [3.3-fix.147] - 2026-11-27
 
 ### UI Bugfix (`MiniPlayer`)

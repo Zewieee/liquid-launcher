@@ -56,7 +56,7 @@ jobs:
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR" -d build/stubs @build/stubs.list
           jar cf build/stubs.jar -C build/stubs .
 
-          echo "2. Compiling 91 Java overlay modules..."
+          echo "2. Compiling 93 Java overlay modules..."
           find src -name '*.java' > build/sources.list
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:build/stubs:$LIBS_CP" -d build/production @build/sources.list
           jar cf build/loader.jar -C build/production .
@@ -68,7 +68,7 @@ jobs:
           jar cf bridge/bridge.jar -C bridge/classes .
           "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --output bridge/dex bridge/bridge.jar
 
-          echo "4. Compiling 37 ART verification suites..."
+          echo "4. Compiling 38 ART verification suites..."
           find validation -name '*.java' > build/validation.list
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:build/stubs.jar:build/loader.jar:bridge/bridge.jar:$LIBS_CP" -d validation/classes @build/validation.list
           jar cf validation/checks.jar -C validation/classes .

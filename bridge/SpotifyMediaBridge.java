@@ -151,8 +151,9 @@ public final class SpotifyMediaBridge {
             if (live.size()>=16) break;
             if (LAUNCHER.equals(controller.getPackageName()) || !MediaSources.validPackage(controller.getPackageName())) continue;
             PlaybackState state=controller.getPlaybackState();
-            if (state==null) continue;
-            if (state.getState()==PlaybackState.STATE_NONE && controller.getMetadata()==null) continue;
+            MediaMetadata meta=controller.getMetadata();
+            if (state==null && meta==null) continue;
+            if (state!=null && state.getState()==PlaybackState.STATE_NONE && meta==null) continue;
             live.add(controller);
         }
         java.util.HashSet<MediaSession.Token> tokens = new java.util.HashSet<>();
@@ -193,10 +194,17 @@ public final class SpotifyMediaBridge {
         MediaMetadata metadata = null;
         List<MediaController> controllers = sessions(manager);
         String[] references=new String[controllers.size()];int[] states=new int[controllers.size()];
+        boolean[] hasTitles=new boolean[controllers.size()];
         JSONArray choices=new JSONArray();
         for (int i=0;i<controllers.size();i++) {
             MediaController controller=controllers.get(i);
-            references[i]=ids.get(controller.getSessionToken()); states[i]=controller.getPlaybackState().getState();
+            references[i]=ids.get(controller.getSessionToken());
+            PlaybackState st=controller.getPlaybackState();
+            states[i]=st==null ? PlaybackState.STATE_NONE : st.getState();
+            MediaMetadata cm=controller.getMetadata();
+            String ct=text(cm, MediaMetadata.METADATA_KEY_TITLE);
+            if (ct.isEmpty()) ct=text(cm, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+            hasTitles[i]=!ct.isEmpty();
             String label=controller.getPackageName();
             try { label=shell.getPackageManager().getApplicationLabel(shell.getPackageManager().getApplicationInfo(label,0)).toString(); }
             catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
@@ -204,7 +212,7 @@ public final class SpotifyMediaBridge {
             choices.put(new JSONObject().put("id",references[i]).put("package",controller.getPackageName())
                 .put("label",label).put("state",states[i]));
         }
-        int index=MediaSources.choose(references,states,preferred);
+        int index=MediaSources.choose(references,states,hasTitles,preferred);
         MediaController selected=index<0 ? null : controllers.get(index);
         String sessionId=index<0 ? "" : references[index];
         String source=selected==null ? "" : selected.getPackageName();
@@ -223,6 +231,13 @@ public final class SpotifyMediaBridge {
                     MediaMetadata.METADATA_KEY_ART, MediaMetadata.METADATA_KEY_DISPLAY_ICON}) {
                 art = metadata.getBitmap(key);
                 if (art != null && !art.isRecycled()) break;
+            }
+            if (art == null) {
+                try {
+                    android.media.MediaDescription desc = metadata.getDescription();
+                    Bitmap icon = desc == null ? null : desc.getIconBitmap();
+                    if (icon != null && !icon.isRecycled()) art = icon;
+                } catch (RuntimeException ignored) {}
             }
         }
         String youtubeId=YouTubeTrack.extract(source,text(metadata,MediaMetadata.METADATA_KEY_MEDIA_ID),text(metadata,MediaMetadata.METADATA_KEY_MEDIA_URI));
@@ -315,8 +330,9 @@ public final class SpotifyMediaBridge {
         return match.matches() ? match.group(1) : "";
     }
     private static String text(MediaMetadata metadata, String key) {
-        String value = metadata == null ? null : metadata.getString(key);
-        return value == null ? "" : value.substring(0, Math.min(512, value.length()));
+        if (metadata == null) return "";
+        CharSequence value = metadata.getText(key);
+        return value == null ? "" : value.subSequence(0, Math.min(512, value.length())).toString();
     }
     private static final class Snapshot {
         final JSONObject info; final String revision; final byte[] art;
