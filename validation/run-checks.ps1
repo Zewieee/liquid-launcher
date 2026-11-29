@@ -33,7 +33,7 @@ $readingClasspath = $readingLibraries -join ';'
 $names = @(
     'CheckRunner', 'MetadataCheck', 'MultiMediaCheck', 'DirectMediaCheck', 'GenericMediaCheck',
     'BitChordLyricsCheck', 'Fix140LyricsCheck', 'Fix141Check', 'Fix142Check', 'Fix143VisualizerCheck',
-    'Fix144AccuracyCheck', 'Fix145OptimizeCheck', 'Fix146ImproveCheck', 'Fix147PlayClipCheck', 'Fix148MediaDiscoveryCheck', 'Fix149AuditCheck', 'Fix150Check', 'Fix151Check', 'LiveParallelLyricsCheck', 'GalleryCheck',
+    'Fix144AccuracyCheck', 'Fix145OptimizeCheck', 'Fix146ImproveCheck', 'Fix147PlayClipCheck', 'Fix148MediaDiscoveryCheck', 'Fix149AuditCheck', 'Fix150Check', 'Fix151Check', 'Fix152Check', 'LiveParallelLyricsCheck', 'GalleryCheck',
     'SpotifyIdCheck', 'LiveMediaCheck', 'SourceChainCheck', 'ExtraSourcesCheck', 'RecordingCheck',
     'AggregateCheck', 'LatencyCheck', 'ProgressStateCheck', 'ProviderFormatCheck', 'CandidateCheck',
     'ManualLyricsCheck', 'RomajiCheck', 'KaraokeCheck', 'RubyLayoutCheck',
@@ -68,6 +68,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Bridge dex push failed' }
 
     $checks = @(
+        'local.launcherfix.Fix152Check',
         'local.launcherfix.Fix151Check',
         'local.launcherfix.Fix150Check',
         'local.launcherfix.Fix149AuditCheck',

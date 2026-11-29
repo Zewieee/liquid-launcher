@@ -3,6 +3,7 @@ package local.launcherfix;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
@@ -13,6 +14,7 @@ import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import java.util.ArrayList;
@@ -37,8 +39,11 @@ import java.util.UUID;
 final class GenericMediaBrowser {
     private static final String MEDIA_BROWSER_ACTION = "android.media.browse.MediaBrowserService";
     private static final long CONNECT_TIMEOUT_MS = 4500L;
+    private static final long LEGACY_PROBE_TIMEOUT_MS = 1800L;
     static final long MEDIA_FIRST_COOLDOWN_MS = 15_000L;
     static final long MEDIA_REPEAT_COOLDOWN_MS = 60_000L;
+    static final long MEDIA_BACKOFF_COOLDOWN_MS = 300_000L;
+    static final long MEDIA_REJECTED_COOLDOWN_MS = 1_800_000L;
     static final long OTHER_COOLDOWN_MS = 300_000L;
     private static final int MAX_CANDIDATES = 6;
 
@@ -89,6 +94,7 @@ final class GenericMediaBrowser {
     private static final class Slot {
         final Candidate candidate;
         Media3SessionClient media3;
+        ServiceConnection legacyProbe;
         MediaBrowser browser;
         Entry entry;
         Runnable timeout;
@@ -274,7 +280,7 @@ final class GenericMediaBrowser {
         if (candidate.media3Action != null) {
             connectMedia3(slot, attempt);
         } else {
-            connectLegacyBrowser(slot, attempt);
+            probeAndConnectLegacyBrowser(slot, attempt);
         }
     }
 
@@ -283,7 +289,10 @@ final class GenericMediaBrowser {
         ComponentName component = new ComponentName(slot.candidate.service.packageName, slot.candidate.service.name);
         slot.timeout = () -> {
             if (!valid(attempt) || !slots.contains(slot) || slot.entry != null) return;
-            fallbackOrDrop(slot, attempt, true);
+            boolean reached = slot.media3 != null && slot.media3.reachedService();
+            fallbackOrDrop(slot, attempt, reached
+                ? Media3SessionClient.DISCONNECT_REJECTED
+                : Media3SessionClient.DISCONNECT_NOT_RUNNING);
         };
         main.postDelayed(slot.timeout, CONNECT_TIMEOUT_MS);
         slot.media3 = new Media3SessionClient(context, component, slot.candidate.media3Action,
@@ -295,30 +304,90 @@ final class GenericMediaBrowser {
                 }
 
                 @Override
-                public void onDisconnected(boolean rejected) {
+                public void onDisconnected(int reason) {
                     if (!valid(attempt) || !slots.contains(slot)) return;
                     if (slot.entry != null) {
-                        dropSlot(slot, false);
+                        dropSlot(slot, false, false);
                     } else {
-                        fallbackOrDrop(slot, attempt, rejected);
+                        fallbackOrDrop(slot, attempt, reason);
                     }
                 }
             });
         slot.media3.connect();
     }
 
-    private void fallbackOrDrop(Slot slot, long attempt, boolean rejected) {
+    static boolean shouldFallbackToLegacy(boolean hasLegacyBrowser, boolean triedLegacy, int media3DisconnectReason) {
+        return hasLegacyBrowser && !triedLegacy && media3DisconnectReason == Media3SessionClient.DISCONNECT_MISSING_TOKEN;
+    }
+
+    private void fallbackOrDrop(Slot slot, long attempt, int disconnectReason) {
         if (slot.timeout != null) { main.removeCallbacks(slot.timeout); slot.timeout = null; }
         if (slot.media3 != null) {
             Media3SessionClient old = slot.media3;
             slot.media3 = null;
             old.disconnect();
         }
-        if (slot.candidate.hasLegacyBrowser && !slot.triedLegacyFallback) {
+        if (shouldFallbackToLegacy(slot.candidate.hasLegacyBrowser, slot.triedLegacyFallback, disconnectReason)) {
             slot.triedLegacyFallback = true;
             connectLegacyBrowser(slot, attempt);
         } else {
-            dropSlot(slot, rejected);
+            boolean coolDown = disconnectReason != Media3SessionClient.DISCONNECT_DROPPED;
+            boolean rejected = disconnectReason == Media3SessionClient.DISCONNECT_REJECTED;
+            dropSlot(slot, coolDown, rejected);
+        }
+    }
+
+    /**
+     * Legacy android.media.browse.MediaBrowser.connect() hardcodes Context.BIND_AUTO_CREATE inside
+     * the framework. Probe with flags=0 first so closed apps are never cold-started; only connect
+     * MediaBrowser once onServiceConnected proves the playback service is already running.
+     */
+    private void probeAndConnectLegacyBrowser(final Slot slot, final long attempt) {
+        final ServiceInfo service = slot.candidate.service;
+        slot.connecting = true;
+        ComponentName component = new ComponentName(service.packageName, service.name);
+        Intent intent = new Intent(MEDIA_BROWSER_ACTION);
+        intent.setComponent(component);
+        final ServiceConnection probe = new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder binder) {
+                if (!valid(attempt) || !slots.contains(slot) || slot.legacyProbe != this) {
+                    try { context.unbindService(this); } catch (Exception ignored) {}
+                    return;
+                }
+                if (slot.timeout != null) { main.removeCallbacks(slot.timeout); slot.timeout = null; }
+                slot.legacyProbe = null;
+                connectLegacyBrowser(slot, attempt);
+                try { context.unbindService(this); } catch (Exception ignored) {}
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {}
+
+            @Override
+            public void onNullBinding(ComponentName name) {
+                if (valid(attempt) && slots.contains(slot) && slot.legacyProbe == this) {
+                    dropSlot(slot, true, true);
+                }
+            }
+        };
+        slot.legacyProbe = probe;
+        slot.timeout = () -> {
+            if (valid(attempt) && slots.contains(slot) && slot.legacyProbe == probe) {
+                dropSlot(slot, true, false);
+            }
+        };
+        main.postDelayed(slot.timeout, LEGACY_PROBE_TIMEOUT_MS);
+        try {
+            if (!context.bindService(intent, probe, Media3SessionClient.bindFlags())) {
+                slot.legacyProbe = null;
+                try { context.unbindService(probe); } catch (Exception ignored) {}
+                dropSlot(slot, true, false);
+            }
+        } catch (Exception unavailable) {
+            slot.legacyProbe = null;
+            try { context.unbindService(probe); } catch (Exception ignored) {}
+            dropSlot(slot, true, false);
         }
     }
 
@@ -335,21 +404,21 @@ final class GenericMediaBrowser {
                     attachController(slot, token, attempt, false);
                 }
                 @Override public void onConnectionSuspended() {
-                    if (valid(attempt) && slots.contains(slot)) dropSlot(slot, false);
+                    if (valid(attempt) && slots.contains(slot)) dropSlot(slot, false, false);
                 }
                 @Override public void onConnectionFailed() {
-                    if (valid(attempt) && slots.contains(slot)) dropSlot(slot, true);
+                    if (valid(attempt) && slots.contains(slot)) dropSlot(slot, true, true);
                 }
             }, new Bundle());
             slot.timeout = () -> {
                 if (valid(attempt) && slots.contains(slot) && slot.entry == null) {
-                    dropSlot(slot, true);
+                    dropSlot(slot, true, false);
                 }
             };
             main.postDelayed(slot.timeout, CONNECT_TIMEOUT_MS);
             slot.browser.connect();
         } catch (Exception unavailable) {
-            dropSlot(slot, true);
+            dropSlot(slot, true, false);
         }
     }
 
@@ -378,7 +447,7 @@ final class GenericMediaBrowser {
                     entry.activePlayback = isActivePlayback(value);
                     if (valid(attempt)) changed.run();
                 }
-                @Override public void onSessionDestroyed() { if (valid(attempt) && slot.entry == entry) dropSlot(slot, false); }
+                @Override public void onSessionDestroyed() { if (valid(attempt) && slot.entry == entry) dropSlot(slot, false, false); }
             };
             controller.registerCallback(entry.callback, main);
             slot.entry = entry;
@@ -387,14 +456,14 @@ final class GenericMediaBrowser {
             publishEntries();
             changed.run();
         } catch (Exception unavailable) {
-            if (viaMedia3) fallbackOrDrop(slot, attempt, true);
-            else dropSlot(slot, true);
+            if (viaMedia3) fallbackOrDrop(slot, attempt, Media3SessionClient.DISCONNECT_REJECTED);
+            else dropSlot(slot, true, true);
         }
     }
 
-    private void dropSlot(Slot slot, boolean coolDown) {
+    private void dropSlot(Slot slot, boolean coolDown, boolean rejected) {
         boolean hadEntry = slot.entry != null;
-        if (coolDown) markFailed(slot.candidate.key, slot.candidate.service.packageName);
+        if (coolDown) markFailed(slot.candidate.key, slot.candidate.service.packageName, rejected);
         cleanupSlot(slot);
         slots.remove(slot);
         publishEntries();
@@ -415,6 +484,9 @@ final class GenericMediaBrowser {
         if (entry != null) {
             try { entry.controller.unregisterCallback(entry.callback); } catch (Exception ignored) {}
         }
+        ServiceConnection oldProbe = slot.legacyProbe;
+        slot.legacyProbe = null;
+        if (oldProbe != null) try { context.unbindService(oldProbe); } catch (Exception ignored) {}
         Media3SessionClient oldM3 = slot.media3;
         slot.media3 = null;
         if (oldM3 != null) try { oldM3.disconnect(); } catch (Exception ignored) {}
@@ -439,11 +511,21 @@ final class GenericMediaBrowser {
     }
 
     static long computeCooldownMs(String pkg, int failCount) {
-        if (!looksLikeMediaPlayer(pkg)) return OTHER_COOLDOWN_MS;
-        return failCount <= 1 ? MEDIA_FIRST_COOLDOWN_MS : MEDIA_REPEAT_COOLDOWN_MS;
+        return computeCooldownMs(pkg, failCount, false);
     }
 
-    private static void markFailed(String key, String pkg) {
+    static long computeCooldownMs(String pkg, int failCount, boolean rejected) {
+        if (!looksLikeMediaPlayer(pkg)) return OTHER_COOLDOWN_MS;
+        if (rejected) {
+            return failCount <= 1 ? MEDIA_BACKOFF_COOLDOWN_MS : MEDIA_REJECTED_COOLDOWN_MS;
+        }
+        if (failCount <= 1) return MEDIA_FIRST_COOLDOWN_MS;
+        if (failCount == 2) return MEDIA_REPEAT_COOLDOWN_MS;
+        if (failCount == 3) return MEDIA_BACKOFF_COOLDOWN_MS;
+        return MEDIA_REJECTED_COOLDOWN_MS;
+    }
+
+    private static void markFailed(String key, String pkg, boolean rejected) {
         if (key == null || key.isEmpty()) return;
         int count;
         synchronized (FAIL_STREAK) {
@@ -451,7 +533,7 @@ final class GenericMediaBrowser {
             count = (prev == null ? 0 : prev) + 1;
             FAIL_STREAK.put(key, count);
         }
-        FAILED_UNTIL.put(key, SystemClock.elapsedRealtime() + computeCooldownMs(pkg, count));
+        FAILED_UNTIL.put(key, SystemClock.elapsedRealtime() + computeCooldownMs(pkg, count, rejected));
     }
 
     private static void clearFailure(String key) {
@@ -520,6 +602,13 @@ final class GenericMediaBrowser {
             || lower.contains("smarttube") || lower.contains("youtube") || lower.contains("newpipe");
     }
 
+    static boolean shouldDiscoverPackage(String pkg, String lastPkg, List<String> recent) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        if (looksLikeMediaPlayer(pkg)) return true;
+        if (pkg.equals(lastPkg)) return true;
+        return recent != null && recent.contains(pkg);
+    }
+
     private static List<Candidate> discoverFresh(Context context, long now, long[] nextRetryOut,
                                                  String last, List<String> recent) {
         LinkedHashMap<String, Candidate> merged = new LinkedHashMap<>();
@@ -533,6 +622,7 @@ final class GenericMediaBrowser {
         ArrayList<Candidate> fresh = new ArrayList<>();
         long earliestRetry = Long.MAX_VALUE;
         for (Candidate c : merged.values()) {
+            if (!shouldDiscoverPackage(c.service.packageName, last, recent)) continue;
             Long blocked = FAILED_UNTIL.get(c.key);
             if (isCooled(now, blocked)) {
                 if (blocked < earliestRetry) earliestRetry = blocked;

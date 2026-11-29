@@ -2,6 +2,18 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.152] - 2026-11-29
+
+### Zero-Cold-Start Media Probing & Low-RAM TV Popup Spike Reduction
+- **Bridge-Healthy Short-Circuit (`SpotifyMetadata`):** Added `SpotifyMetadata.needsDirectFallback(connected, version, sourceCount)` so `DirectHub` (`GenericMediaBrowser`/`MochyMediaBrowser`) is no longer started when the shell bridge is healthy and simply reports 0 active sessions—eliminating 60-second background cold-start thrashing of closed media/file apps on low-RAM TVs.
+- **Zero-Cold-Start Service Probing (`Media3SessionClient`, `GenericMediaBrowser`, `MochyMediaBrowser`):**
+  - Removed `Context.BIND_AUTO_CREATE` (`Media3SessionClient.bindFlags() == 0`) so closed players are never cold-started in bridge-absent mode; only already-running `PlaybackService` instances bind.
+  - Added non-creating `flags = 0` service probes before calling legacy `MediaBrowser.connect()` (which hardcodes `BIND_AUTO_CREATE` inside AOSP), restricted legacy fallback via `shouldFallbackToLegacy()` strictly to `DISCONNECT_MISSING_TOKEN` (running permissive Media3 <1.4), skipped non-media packages (`shouldDiscoverPackage()`) unless recent/last-connected, and escalated rejection backoff to `5m -> 30m`.
+- **Popup RAM Spike Reduction (`MemoryTrimmer`, `MiniPlayer`):**
+  - Added `MemoryTrimmer.trimBeforePopup(Activity)` before constructing `MiniPlayer` to shed idle off-screen caches and unlocked Skia scratch buffers (`flushGpuCaches(10)`) without touching active Home EGL surfaces or cached lyrics/backdrop.
+  - Reduced `MiniPlayer.ARTWORK_DECODE_CAP` from `1024` to `768` (matching `MusicBackdropView`'s `718px` rendered cover height) and flushed unlocked GPU scratch buffers after dialog dismiss.
+- **Verification:** Added `Fix152Check` (`27` cases) — **34/34** default ART suites (**7,024** assertions) passing.
+
 ## [3.3-fix.151] - 2026-11-29
 
 ### Zero-`dex2oat` Verification, `LiquidGlassRoot` De-Thrash & Tier-4 Public Music Broadcasts

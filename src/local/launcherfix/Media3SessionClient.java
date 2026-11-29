@@ -50,9 +50,22 @@ final class Media3SessionClient {
     static final int MEDIA3_LIBRARY_VERSION = 1_005_001_300;
     static final int MEDIA3_CONTROLLER_INTERFACE_VERSION = 2;
 
+    static final int DISCONNECT_DROPPED = 0;
+    static final int DISCONNECT_NOT_RUNNING = 1;
+    static final int DISCONNECT_REJECTED = 2;
+    static final int DISCONNECT_MISSING_TOKEN = 3;
+
     interface Callback {
         void onConnected(MediaSession.Token platformToken);
-        void onDisconnected(boolean rejected);
+        void onDisconnected(int reason);
+    }
+
+    /**
+     * Omit Context.BIND_AUTO_CREATE so closed players (e.g. WebView-heavy TV music apps) are
+     * never cold-started in the background just to probe whether they have a session.
+     */
+    static int bindFlags() {
+        return 0;
     }
 
     private final Context context;
@@ -65,6 +78,7 @@ final class Media3SessionClient {
     private ServiceConnection connection;
     private IBinder sessionBinder;
     private boolean bound;
+    private boolean serviceBoundReached;
     private boolean connected;
     private boolean closed;
 
@@ -108,6 +122,10 @@ final class Media3SessionClient {
         }
     }
 
+    boolean reachedService() {
+        return serviceBoundReached;
+    }
+
     void connect() {
         if (closed || bound) return;
         Intent intent = new Intent(action);
@@ -116,8 +134,9 @@ final class Media3SessionClient {
             @Override
             public void onServiceConnected(ComponentName name, IBinder service) {
                 if (closed || connection != this) return;
+                serviceBoundReached = true;
                 if (service == null) {
-                    fail(true);
+                    fail(DISCONNECT_REJECTED);
                     return;
                 }
                 Parcel data = Parcel.obtain();
@@ -128,10 +147,10 @@ final class Media3SessionClient {
                     data.writeInt(1);
                     req.writeToParcel(data, 0);
                     if (!service.transact(TX_SERVICE_CONNECT, data, null, IBinder.FLAG_ONEWAY)) {
-                        fail(true);
+                        fail(DISCONNECT_REJECTED);
                     }
                 } catch (Exception unavailable) {
-                    fail(true);
+                    fail(DISCONNECT_REJECTED);
                 } finally {
                     data.recycle();
                 }
@@ -139,32 +158,39 @@ final class Media3SessionClient {
 
             @Override
             public void onServiceDisconnected(ComponentName name) {
-                if (!closed && connection == this) fail(false);
+                if (!closed && connection == this) {
+                    fail(connected ? DISCONNECT_DROPPED : DISCONNECT_NOT_RUNNING);
+                }
             }
 
             @Override
             public void onBindingDied(ComponentName name) {
-                if (!closed && connection == this) fail(false);
+                if (!closed && connection == this) {
+                    fail(connected ? DISCONNECT_DROPPED : DISCONNECT_NOT_RUNNING);
+                }
             }
 
             @Override
             public void onNullBinding(ComponentName name) {
-                if (!closed && connection == this) fail(true);
+                if (!closed && connection == this) {
+                    serviceBoundReached = true;
+                    fail(DISCONNECT_REJECTED);
+                }
             }
         };
         connection = conn;
         try {
-            bound = context.bindService(intent, conn, Context.BIND_AUTO_CREATE | Context.BIND_WAIVE_PRIORITY);
+            bound = context.bindService(intent, conn, bindFlags());
             if (!bound) {
                 connection = null;
                 try { context.unbindService(conn); } catch (Exception ignored) {}
-                fail(true);
+                fail(DISCONNECT_NOT_RUNNING);
             }
         } catch (Exception unavailable) {
             connection = null;
             bound = false;
             try { context.unbindService(conn); } catch (Exception ignored) {}
-            fail(true);
+            fail(DISCONNECT_NOT_RUNNING);
         }
     }
 
@@ -175,12 +201,12 @@ final class Media3SessionClient {
         unbindQuietly();
     }
 
-    private void fail(boolean rejected) {
+    private void fail(int reason) {
         if (closed) return;
         closed = true;
         releaseRemoteSession();
         unbindQuietly();
-        callback.onDisconnected(rejected);
+        callback.onDisconnected(reason);
     }
 
     private void releaseRemoteSession() {
@@ -235,8 +261,8 @@ final class Media3SessionClient {
                     }
                     sessionBinder = remoteSession;
                     if (token == null) {
-                        // Older Media3 (<1.4) without platformToken: let caller fall back cleanly.
-                        fail(true);
+                        // Older Media3 (<1.4) without platformToken: service is confirmed running & permissive.
+                        fail(DISCONNECT_MISSING_TOKEN);
                         return;
                     }
                     connected = true;
@@ -247,7 +273,7 @@ final class Media3SessionClient {
             if (code == TX_CONTROLLER_ON_DISCONNECTED) {
                 data.enforceInterface(CONTROLLER_DESCRIPTOR);
                 data.readInt(); // seq
-                main.post(() -> fail(!connected));
+                main.post(() -> fail(connected ? DISCONNECT_DROPPED : DISCONNECT_REJECTED));
                 return true;
             }
             // Swallow all other oneway IMediaController updates cleanly; platform MediaController handles live events.

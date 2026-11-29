@@ -223,6 +223,15 @@ final class SpotifyMetadata {
         return WORKER.allowsCoreThreadTimeOut();
     }
 
+    /**
+     * Direct Media3/MediaBrowser fallbacks are only needed when the shell-owned bridge is
+     * disconnected. When the bridge is alive and reports 0 sources, no app holds an active
+     * MediaSession — running direct service discovery there would needlessly wake/probe apps.
+     */
+    static boolean needsDirectFallback(boolean bridgeConnected, int version, int sourceCount) {
+        return !bridgeConnected;
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Listener listener;
     private final Runnable poll = this::read;
@@ -347,7 +356,7 @@ final class SpotifyMetadata {
                 } finally { request.recycle(); reply.recycle(); }
                 connected = true;
             } catch (Exception unavailable) { response=new Response(); }
-            boolean needsDirect=!connected || response.version==2 && response.sources.length==0;
+            boolean needsDirect=needsDirectFallback(connected, response.version, response.sources.length);
             boolean needsSystem=needsDirect;
             boolean needsGeneric=false;
             if(needsDirect) {

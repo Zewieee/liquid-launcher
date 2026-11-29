@@ -1,5 +1,6 @@
 package local.launcherfix;
 
+import android.app.Activity;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
@@ -57,6 +58,30 @@ public final class MemoryTrimmer {
 
     public static void onResume(MainActivity activity) {
         cancelDeferredGpuPurge();
+    }
+
+    /**
+     * Shed idle off-screen caches before allocating a full-screen popup surface on low-RAM TVs
+     * (e.g. 1.8 GB Xiaomi TV with PSI lmkd) while preserving active Home surfaces and cached lyrics/backdrop.
+     */
+    public static void trimBeforePopup(Activity activity) {
+        if (activity == null) return;
+        try {
+            WallpaperThumbLoader.trimMemory(20);
+            ControlPanelHelper.trimMemory(20);
+            AvatarStore.trim(20);
+            FastPixelOps.trimMemory(20);
+            WallpaperTheme.trimCache();
+            if (activity instanceof MainActivity) {
+                MainActivity ma = (MainActivity) activity;
+                if (ma.heroArtCache != null) {
+                    ma.heroArtCache.clear();
+                }
+                ma.heroArtKey = null;
+            }
+            // Gently flush unlocked Skia scratch caches without touching active Home EGL surfaces.
+            flushGpuCaches(10);
+        } catch (Throwable ignored) {}
     }
 
     public static void trim(MainActivity activity, int level) {

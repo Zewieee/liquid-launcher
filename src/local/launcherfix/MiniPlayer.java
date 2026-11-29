@@ -53,6 +53,7 @@ import java.util.ArrayList;
  */
 public final class MiniPlayer {
     public static final String TAG = "dock_mini_player";
+    static final int ARTWORK_DECODE_CAP = 768;
     private static final long HUD_IDLE_MS = 5000L;
     private static final Interpolator ENTRANCE_EASE = new PathInterpolator(0.20f, 0.92f, 0.28f, 1.0f);
     private static final Interpolator EXIT_EASE = new PathInterpolator(0.32f, 0.0f, 0.60f, 1.0f);
@@ -77,6 +78,7 @@ public final class MiniPlayer {
             if (!previous.closing) return;
             previous.finishDismiss();
         }
+        MemoryTrimmer.trimBeforePopup(owner);
         Session session = new Session(owner, origin, vi);
         active = new WeakReference<>(session);
         session.show();
@@ -510,7 +512,7 @@ public final class MiniPlayer {
             metadata = new SpotifyMetadata(owner, (response, connected) -> {
                 if (closed || closing) return;
                 applyMetadataResponse(response, connected, null, motionEnabled(), true);
-            }, 2000L, 1024);
+            }, 2000L, ARTWORK_DECODE_CAP);
 
             DockMusicPill.Snapshot seeded = DockMusicPill.latestSnapshot(owner);
             if (seeded != null && seeded.response != null) {
@@ -1526,6 +1528,13 @@ public final class MiniPlayer {
             try {
                 if (dialog.isShowing()) dialog.dismiss();
             } catch (Throwable ignored) {}
+            if (!owner.isFinishing() && !owner.isDestroyed()) {
+                Window w = owner.getWindow();
+                View decor = w == null ? null : w.getDecorView();
+                if (decor != null) {
+                    decor.postDelayed(() -> MemoryTrimmer.flushGpuCaches(10), 220L);
+                }
+            }
         }
 
         void resetPresses() { for (ConfirmPress press : presses) press.reset(); }

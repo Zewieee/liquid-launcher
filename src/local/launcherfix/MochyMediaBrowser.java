@@ -2,6 +2,9 @@ package local.launcherfix;
 
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.media.MediaMetadata;
@@ -11,6 +14,7 @@ import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import java.lang.ref.WeakReference;
@@ -78,13 +82,15 @@ final class MochyMediaBrowser {
         sNextRevisionSlot = (sNextRevisionSlot + 1) & 3;
     }
     static final String PACKAGE = "com.mochyy.mochymusic";
+    private static final String MEDIA_BROWSER_ACTION = "android.media.browse.MediaBrowserService";
     private static final ComponentName SERVICE = new ComponentName(PACKAGE, PACKAGE + ".playback.MusicService");
-    private static final long CONNECT_TIMEOUT_MS = 8000L, RETRY_MS = 15000L;
+    private static final long CONNECT_TIMEOUT_MS = 8000L, PROBE_TIMEOUT_MS = 1800L, RETRY_MS = 15000L, MISSING_RETRY_MS = 300000L;
     private final Context context;
     private final Runnable changed;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LinkedHashSet<String> issuedIds = new LinkedHashSet<>();
     private final Runnable retry = () -> { if (this.wanted) start(); };
+    private ServiceConnection probeConn;
     private MediaBrowser browser;
     private Runnable timeout;
     private boolean wanted;
@@ -108,7 +114,7 @@ final class MochyMediaBrowser {
     void start() {
         requireMain();
         wanted = true;
-        if (browser != null) return;
+        if (browser != null || probeConn != null) return;
         main.removeCallbacks(retry);
         long delay = retryAt - SystemClock.elapsedRealtime();
         if (delay > 0) { main.postDelayed(retry, delay); return; }
@@ -117,6 +123,45 @@ final class MochyMediaBrowser {
             ServiceInfo service = context.getPackageManager().getServiceInfo(SERVICE, 0);
             if (!service.enabled || !service.exported || !service.applicationInfo.enabled)
                 throw new IllegalStateException("Public Mochy service unavailable");
+            Intent probeIntent = new Intent(MEDIA_BROWSER_ACTION);
+            probeIntent.setComponent(SERVICE);
+            final ServiceConnection probe = new ServiceConnection() {
+                @Override
+                public void onServiceConnected(ComponentName name, IBinder binder) {
+                    if (!valid(attempt) || probeConn != this) {
+                        try { context.unbindService(this); } catch (Exception ignored) {}
+                        return;
+                    }
+                    if (timeout != null) { main.removeCallbacks(timeout); timeout = null; }
+                    probeConn = null;
+                    connectBrowser(attempt);
+                    try { context.unbindService(this); } catch (Exception ignored) {}
+                }
+
+                @Override public void onServiceDisconnected(ComponentName name) {}
+
+                @Override
+                public void onNullBinding(ComponentName name) {
+                    if (valid(attempt) && probeConn == this) failed(attempt, RETRY_MS);
+                }
+            };
+            probeConn = probe;
+            timeout = () -> { if (valid(attempt) && probeConn == probe) failed(attempt, RETRY_MS); };
+            main.postDelayed(timeout, PROBE_TIMEOUT_MS);
+            if (!context.bindService(probeIntent, probe, Media3SessionClient.bindFlags())) {
+                probeConn = null;
+                try { context.unbindService(probe); } catch (Exception ignored) {}
+                failed(attempt, RETRY_MS);
+            }
+        } catch (PackageManager.NameNotFoundException notInstalled) {
+            failed(attempt, MISSING_RETRY_MS);
+        } catch (Exception unavailable) {
+            failed(attempt, RETRY_MS);
+        }
+    }
+
+    private void connectBrowser(final long attempt) {
+        try {
             browser = new MediaBrowser(context, SERVICE, new MediaBrowser.ConnectionCallback() {
                 @Override public void onConnected() {
                     if (!valid(attempt)) return;
@@ -135,7 +180,7 @@ final class MochyMediaBrowser {
                             @Override public void onSessionDestroyed() {
                                 if (current == entry && valid(attempt)) {
                                     lastToken = null; lastId = "";
-                                    failed(attempt);
+                                    failed(attempt, RETRY_MS);
                                 }
                             }
                             private void publish() { if (current == entry && valid(attempt)) changed.run(); }
@@ -150,15 +195,15 @@ final class MochyMediaBrowser {
                         retryAt = 0;
                         android.util.Log.i("MochyDirect", "Connected to public media service");
                         changed.run();
-                    } catch (Exception unavailable) { failed(attempt); }
+                    } catch (Exception unavailable) { failed(attempt, RETRY_MS); }
                 }
-                @Override public void onConnectionSuspended() { failed(attempt); }
-                @Override public void onConnectionFailed() { failed(attempt); }
+                @Override public void onConnectionSuspended() { failed(attempt, RETRY_MS); }
+                @Override public void onConnectionFailed() { failed(attempt, RETRY_MS); }
             }, new Bundle());
-            timeout = () -> { if (valid(attempt) && current == null) failed(attempt); };
+            timeout = () -> { if (valid(attempt) && current == null) failed(attempt, RETRY_MS); };
             main.postDelayed(timeout, CONNECT_TIMEOUT_MS);
             browser.connect();
-        } catch (Exception unavailable) { failed(attempt); }
+        } catch (Exception unavailable) { failed(attempt, RETRY_MS); }
     }
 
     void stop() {
@@ -171,23 +216,26 @@ final class MochyMediaBrowser {
 
     boolean isConnecting() {
         requireMain();
-        return wanted && browser != null && current == null;
+        return wanted && (browser != null || probeConn != null) && current == null;
     }
 
     private boolean valid(long attempt) { return wanted && generation == attempt; }
 
-    private void failed(long attempt) {
+    private void failed(long attempt, long backoffMs) {
         if (!valid(attempt)) return;
         generation++;
         disconnect();
-        retryAt = SystemClock.elapsedRealtime() + RETRY_MS;
+        retryAt = SystemClock.elapsedRealtime() + backoffMs;
         main.removeCallbacks(retry);
-        main.postDelayed(retry, RETRY_MS);
+        main.postDelayed(retry, backoffMs);
         changed.run();
     }
 
     private void disconnect() {
         if (timeout != null) { main.removeCallbacks(timeout); timeout = null; }
+        ServiceConnection oldProbe = probeConn;
+        probeConn = null;
+        if (oldProbe != null) try { context.unbindService(oldProbe); } catch (Exception ignored) { }
         Entry previous = current;
         current = null;
         if (previous != null) try { previous.controller.unregisterCallback(previous.callback); }
