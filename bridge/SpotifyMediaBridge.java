@@ -2,11 +2,13 @@ package local.launcherbridge;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.media.session.MediaSession;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
@@ -17,13 +19,22 @@ import android.os.Looper;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.HashSet;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import local.launcherfix.MediaSources;
 import local.launcherfix.YouTubeTrack;
@@ -39,6 +50,27 @@ public final class SpotifyMediaBridge {
     private static IBinder owner;
     private static Context shell;
     private static final Map<MediaSession.Token,String> ids = new LinkedHashMap<>();
+    private static final int MAX_URI_ART_BYTES = 2 * 1024 * 1024;
+    private static final LinkedHashMap<String, byte[]> URI_ART_CACHE = new LinkedHashMap<String, byte[]>(8, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+            return size() > 4;
+        }
+    };
+    private static final Set<String> URI_ART_INFLIGHT = new HashSet<>();
+    private static final ThreadPoolExecutor URI_FETCHER = createUriFetcher();
+    private static ThreadPoolExecutor createUriFetcher() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(), task -> {
+                Thread t = new Thread(() -> {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                    task.run();
+                }, "bridge-art-uri");
+                t.setDaemon(true);
+                return t;
+            });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
 
     private static Context shellContext() throws Exception {
         Class<?> type = Class.forName("android.app.ActivityThread");
@@ -236,8 +268,10 @@ public final class SpotifyMediaBridge {
             try {
                 PlaybackState state = entry.playback;
                 if (state == null) return false;
-                boolean playing = state.getState() == PlaybackState.STATE_PLAYING;
-                if (!MediaSources.supports(state.getActions(), key, playing)) return false;
+                int st = sanitizeState(state);
+                boolean playing = st == PlaybackState.STATE_PLAYING;
+                long effective = MediaSources.effectiveActions(state.getActions() >= 0L ? state.getActions() : 0L, st);
+                if (!MediaSources.supports(effective, key, playing)) return false;
                 MediaController.TransportControls controls = entry.controller.getTransportControls();
                 if (controls == null) return false;
                 if (key == 87) controls.skipToNext();
@@ -318,6 +352,11 @@ public final class SpotifyMediaBridge {
                 } catch (RuntimeException ignored) {}
             }
         }
+        String artUri = art == null ? extractArtUri(metadata) : "";
+        byte[] readyUriArt = null;
+        if (art == null && !artUri.isEmpty()) {
+            readyUriArt = lookupOrScheduleUriArt(artUri);
+        }
         String mediaId = text(metadata, MediaMetadata.METADATA_KEY_MEDIA_ID);
         String mediaUri = text(metadata, MediaMetadata.METADATA_KEY_MEDIA_URI);
         String youtubeId = YouTubeTrack.extract(source, mediaId, mediaUri);
@@ -338,6 +377,8 @@ public final class SpotifyMediaBridge {
                 identity.setLength(withoutArt);
                 art = null;
             }
+        } else if (readyUriArt != null && readyUriArt.length > 0) {
+            identity.append(":uri:").append(artUri);
         }
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(identity.toString().getBytes(StandardCharsets.UTF_8));
         StringBuilder hex = new StringBuilder(64);
@@ -347,6 +388,8 @@ public final class SpotifyMediaBridge {
             byte[] encoded = new byte[0];
             if (art != null && !art.isRecycled()) {
                 encoded = encodeArtwork(art);
+            } else if (readyUriArt != null && readyUriArt.length > 0) {
+                encoded = readyUriArt;
             }
             cachedArt = encoded; cachedRevision = revision;
         }
@@ -371,7 +414,8 @@ public final class SpotifyMediaBridge {
             float speed = (Float.isNaN(rawSpeed) || Float.isInfinite(rawSpeed)) ? 1.0f
                 : Math.max(-16f, Math.min(16f, rawSpeed));
             int st = sanitizeState(playback);
-            long actions = playback.getActions() >= 0L ? playback.getActions() : 0L;
+            long rawActions = playback.getActions() >= 0L ? playback.getActions() : 0L;
+            long actions = MediaSources.effectiveActions(rawActions, st);
             info.put("playback", new JSONObject().put("duration", duration)
                 .put("position", position).put("updated", updated)
                 .put("speed", speed).put("state", st).put("actions", actions));
@@ -436,6 +480,132 @@ public final class SpotifyMediaBridge {
         } catch (Exception | OutOfMemoryError ignored) {
         } finally { if (fallback != null && fallback != art) fallback.recycle(); }
         return new byte[0];
+    }
+
+    public static String extractArtUri(MediaMetadata metadata) {
+        if (metadata == null) return "";
+        for (String key : new String[]{
+                MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
+                MediaMetadata.METADATA_KEY_ART_URI,
+                MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI}) {
+            CharSequence cs = metadata.getText(key);
+            String raw = cs == null ? "" : cs.toString().trim();
+            if (MediaSources.isSafeArtUri(raw)) return raw;
+        }
+        try {
+            android.media.MediaDescription desc = metadata.getDescription();
+            Uri iconUri = desc == null ? null : desc.getIconUri();
+            String raw = iconUri == null ? "" : iconUri.toString().trim();
+            if (MediaSources.isSafeArtUri(raw)) return raw;
+        } catch (RuntimeException ignored) {}
+        return "";
+    }
+
+    private static byte[] lookupOrScheduleUriArt(final String uri) {
+        synchronized (URI_ART_CACHE) {
+            byte[] hit = URI_ART_CACHE.get(uri);
+            if (hit != null) return hit;
+            if (!URI_ART_INFLIGHT.add(uri)) return null;
+        }
+        URI_FETCHER.execute(() -> {
+            byte[] encoded = new byte[0];
+            try {
+                Bitmap decoded = loadUriBitmap(uri);
+                if (decoded != null) {
+                    try {
+                        encoded = encodeArtwork(decoded);
+                    } finally {
+                        if (!decoded.isRecycled()) decoded.recycle();
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                synchronized (URI_ART_CACHE) {
+                    URI_ART_CACHE.put(uri, encoded);
+                    URI_ART_INFLIGHT.remove(uri);
+                }
+            }
+        });
+        return null;
+    }
+
+    private static Bitmap loadUriBitmap(String uri) throws Exception {
+        byte[] rawBytes;
+        if (uri.startsWith("content://")) {
+            Context ctx = shell;
+            if (ctx == null) return null;
+            try (InputStream in = ctx.getContentResolver().openInputStream(Uri.parse(uri))) {
+                if (in == null) return null;
+                rawBytes = readBounded(in, MAX_URI_ART_BYTES);
+            }
+        } else if (uri.startsWith("https://")) {
+            rawBytes = fetchHttpsBounded(uri, MAX_URI_ART_BYTES);
+        } else {
+            return null;
+        }
+        if (rawBytes == null || rawBytes.length == 0) return null;
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, bounds);
+        if (bounds.outWidth < 1 || bounds.outHeight < 1) return null;
+        int sample = 1;
+        while ((bounds.outWidth / (sample * 2)) >= 1024 && (bounds.outHeight / (sample * 2)) >= 1024) {
+            sample *= 2;
+        }
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        return BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, opts);
+    }
+
+    private static byte[] fetchHttpsBounded(String startUri, int maxBytes) throws Exception {
+        String current = startUri;
+        for (int hop = 0; hop < 3; hop++) {
+            if (!MediaSources.isSafeArtUri(current) || !current.startsWith("https://")) return null;
+            URL url = new URL(current);
+            if (!"https".equalsIgnoreCase(url.getProtocol()) || !MediaSources.isSafeRemoteHost(url.getHost())) {
+                return null;
+            }
+            for (InetAddress addr : InetAddress.getAllByName(url.getHost())) {
+                if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+                        || addr.isSiteLocalAddress() || addr.isMulticastAddress()) {
+                    return null;
+                }
+            }
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(4000);
+            conn.setRequestProperty("User-Agent", "LiquidLauncher/3.3");
+            try {
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.isEmpty()) return null;
+                    current = new URL(url, loc).toString();
+                    continue;
+                }
+                if (code < 200 || code >= 300) return null;
+                try (InputStream in = conn.getInputStream()) {
+                    return readBounded(in, maxBytes);
+                }
+            } finally {
+                conn.disconnect();
+            }
+        }
+        return null;
+    }
+
+    private static byte[] readBounded(InputStream in, int maxBytes) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0, n;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > maxBytes) return null;
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
     }
 
     static String spotifyId(String mediaId) {

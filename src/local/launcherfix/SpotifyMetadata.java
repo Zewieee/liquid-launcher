@@ -232,6 +232,7 @@ final class SpotifyMetadata {
         return !bridgeConnected;
     }
 
+    private final Context appContext;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Listener listener;
     private final Runnable poll = this::read;
@@ -297,6 +298,8 @@ final class SpotifyMetadata {
     }
 
     SpotifyMetadata(Context context, Listener listener, long activeIntervalMs, int maxDecodeSide) {
+        Context app = context.getApplicationContext();
+        this.appContext = app != null ? app : context;
         this.listener = listener;
         this.activeIntervalMs = Math.max(1000L, activeIntervalMs);
         this.maxDecodeSide = Math.max(32, Math.min(1024, maxDecodeSide));
@@ -355,7 +358,16 @@ final class SpotifyMetadata {
                     response = parse(new DataInputStream(new ByteArrayInputStream(packet)), knownRevision, maxDecodeSide);
                 } finally { request.recycle(); reply.recycle(); }
                 connected = true;
+                LocalBridgeAutoStart.onBridgeConnected();
             } catch (Exception unavailable) { response=new Response(); }
+            if (!connected) {
+                LocalBridgeAutoStart.maybeAutoStart(appContext, () -> {
+                    if (running && !closed) {
+                        main.removeCallbacks(poll);
+                        main.postDelayed(poll, 700L);
+                    }
+                });
+            }
             boolean needsDirect=needsDirectFallback(connected, response.version, response.sources.length);
             boolean needsSystem=needsDirect;
             boolean needsGeneric=false;

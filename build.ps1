@@ -37,7 +37,7 @@ New-Item -ItemType Directory -Force build\tmp, build\stubs, build\production, bu
 $env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$PSScriptRoot\build\tmp"
 
 $stubs = @(Get-ChildItem stubs, stubs-extra -Recurse -Filter '*.java' | ForEach-Object FullName)
-$sources = @(Get-ChildItem src -Recurse -Filter '*.java' | ForEach-Object FullName)
+$sources = @(Get-ChildItem src -Recurse -Filter '*.java' | ForEach-Object FullName) + @((Join-Path $PSScriptRoot 'bridge\SpotifyMediaBridge.java'))
 
 & $tc.Javac -encoding UTF-8 -source 8 -target 8 -classpath $tc.AndroidJar -d build\stubs @stubs
 Check

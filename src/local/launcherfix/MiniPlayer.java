@@ -146,7 +146,7 @@ public final class MiniPlayer {
         final RubyLyricsView rubyStage;
         final ScrollView plainScroll;
         final RubyLyricsView.Plain plainView;
-        final TextView lyricCredit, lyricOffsetButton, lyricAccess, spotifyAccess;
+        final TextView lyricCredit, lyricOffsetButton, lyricAccess, spotifyAccess, bridgeButton;
 
         final SpotifyMetadata metadata;
         final LiveLyrics lyrics;
@@ -485,6 +485,16 @@ public final class MiniPlayer {
             spLp.setMarginStart(px(6));
             creditRow.addView(spotifyAccess, spLp);
 
+            bridgeButton = pillButton(vi ? "Bật cầu nối" : "Enable bridge", "music_bridge_auto",
+                vi ? "Tự bật cầu nối đọc tất cả ứng dụng nhạc trên TV" : "Auto-enable media bridge on this TV",
+                this::enableAutoBridge);
+            bridgeButton.setTextSize(9.5f);
+            bridgeButton.setPadding(px(9), 0, px(9), 0);
+            bridgeButton.setVisibility(SpotifyBridgeProvider.isConnected() ? View.GONE : View.VISIBLE);
+            LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(-2, px(24));
+            brLp.setMarginStart(px(6));
+            creditRow.addView(bridgeButton, brLp);
+
             FrameLayout.LayoutParams creditLp = new FrameLayout.LayoutParams(-1, px(26), Gravity.BOTTOM);
             creditLp.bottomMargin = px(10);
             rightStage.addView(creditRow, creditLp);
@@ -550,6 +560,10 @@ public final class MiniPlayer {
                 || "com.spotify.music".equals(response.source);
             if (!showSpotifyAccess && spotifyAccess.hasFocus()) play.requestFocus();
             spotifyAccess.setVisibility(showSpotifyAccess ? View.VISIBLE : View.GONE);
+
+            boolean showBridge = !SpotifyBridgeProvider.isConnected();
+            if (!showBridge && bridgeButton.hasFocus()) play.requestFocus();
+            bridgeButton.setVisibility(showBridge ? View.VISIBLE : View.GONE);
             for (View control : mediaButtons) {
                 int key = Integer.parseInt(control.getTag().toString().substring("music_control_".length()));
                 control.setAlpha(currentMedia != null && MediaSources.supports(response.actions, key, state.playing()) ? 1f : .35f);
@@ -725,6 +739,7 @@ public final class MiniPlayer {
             stylePill(lyricOffsetButton, px(12), tone, 0x1affffff);
             stylePill(lyricAccess, px(12), tone, 0x1affffff);
             stylePill(spotifyAccess, px(12), tone, 0x1affffff);
+            stylePill(bridgeButton, px(12), tone, 0x22ffffff);
             visualizer.setTone(tone);
         }
 
@@ -756,6 +771,7 @@ public final class MiniPlayer {
             if (lyricOffsetButton.getVisibility() == View.VISIBLE) chain.add(lyricOffsetButton);
             if (lyricAccess.getVisibility() == View.VISIBLE) chain.add(lyricAccess);
             if (spotifyAccess.getVisibility() == View.VISIBLE) chain.add(spotifyAccess);
+            if (bridgeButton.getVisibility() == View.VISIBLE) chain.add(bridgeButton);
 
             for (int i = 0; i < chain.size(); i++) {
                 View cur = chain.get(i);
@@ -782,7 +798,8 @@ public final class MiniPlayer {
             openAppButton.setNextFocusUpId(timeline.isFocusable() ? timeline.getId() : play.getId());
             View lowerTarget = lyricOffsetButton.getVisibility() == View.VISIBLE ? lyricOffsetButton
                 : lyricAccess.getVisibility() == View.VISIBLE ? lyricAccess
-                : spotifyAccess.getVisibility() == View.VISIBLE ? spotifyAccess : null;
+                : spotifyAccess.getVisibility() == View.VISIBLE ? spotifyAccess
+                : bridgeButton.getVisibility() == View.VISIBLE ? bridgeButton : null;
             if (lowerTarget != null) {
                 lyricFind.setNextFocusDownId(lowerTarget.getId());
                 openAppButton.setNextFocusDownId(lowerTarget.getId());
@@ -793,6 +810,43 @@ public final class MiniPlayer {
             if (lyricOffsetButton.getVisibility() == View.VISIBLE) lyricOffsetButton.setNextFocusUpId(lyricFind.getId());
             if (lyricAccess.getVisibility() == View.VISIBLE) lyricAccess.setNextFocusUpId(lyricFind.getId());
             if (spotifyAccess.getVisibility() == View.VISIBLE) spotifyAccess.setNextFocusUpId(lyricFind.getId());
+            if (bridgeButton.getVisibility() == View.VISIBLE) bridgeButton.setNextFocusUpId(lyricFind.getId());
+        }
+
+        void enableAutoBridge() {
+            if (closed || closing) return;
+            wakeHud(false);
+            bridgeButton.setText(vi ? "Đang nối…" : "Connecting…");
+            LocalBridgeAutoStart.requestStart(owner, status -> {
+                if (closed || closing) return;
+                if (status == LocalBridgeAutoStart.STATUS_WAITING_APPROVAL) {
+                    bridgeButton.setText(vi ? "Duyệt trên TV…" : "Approve on TV…");
+                    Toast.makeText(owner, vi
+                        ? "Chọn 'Luôn cho phép' rồi bấm OK trên hộp thoại TV"
+                        : "Select 'Always allow' then OK on the TV dialog", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                bridgeButton.setText(vi ? "Bật cầu nối" : "Enable bridge");
+                if (status == LocalBridgeAutoStart.STATUS_STARTED) {
+                    Toast.makeText(owner, vi
+                        ? "Đã bật tự động kết nối ứng dụng nhạc"
+                        : "Auto music bridge enabled", Toast.LENGTH_SHORT).show();
+                    clock.postDelayed(() -> {
+                        if (!closed && !closing && metadata != null) metadata.select("");
+                    }, 700L);
+                    clock.postDelayed(() -> {
+                        if (!closed && !closing && metadata != null) metadata.select("");
+                    }, 1800L);
+                } else if (status == LocalBridgeAutoStart.STATUS_UNAVAILABLE) {
+                    Toast.makeText(owner, vi
+                        ? "Bật Gỡ lỗi USB / ADB trong Cài đặt nhà phát triển TV"
+                        : "Enable USB / ADB debugging in TV Developer options", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(owner, vi
+                        ? "Chưa được cấp quyền ADB trên TV, thử lại"
+                        : "TV ADB authorization not granted; try again", Toast.LENGTH_SHORT).show();
+                }
+            });
         }
 
         void openMusicApp() {

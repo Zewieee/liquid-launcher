@@ -2,6 +2,18 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.153] - 2026-11-29
+
+### Self-Healing Local ADB Loopback Auto-Bridge & Cover Art URI Support
+- **Local ADB Loopback Auto-Bridge (`LocalBridgeAutoStart`, `SpotifyBridgeProvider`, `SpotifyMetadata`, `MiniPlayer`, `build.ps1`):**
+  - Bundled `local.launcherbridge.SpotifyMediaBridge` directly into `classes2.dex` inside `base.apk` so `app_process` launches the exact version-matched bridge straight from `base.apk` without stale external DEX files.
+  - Added a pure-Java, zero-dependency ADB v1 loopback (`127.0.0.1:5555` only) client with private RSA-2048 keypair (`filesDir`), AOSP 524-byte Montgomery `RSAPublicKey` encoding, and PKCS#1 v1.5 SHA-1 DigestInfo token signing.
+  - Added a conditional `"Enable bridge"` / `"Bật cầu nối"` pill in `MiniPlayer` (hidden whenever the bridge is connected) for one-time user approval via Android's standard `"Allow USB debugging?"` dialog; thereafter, `SpotifyMetadata` silently re-launches the bridge after TV reboots with zero PC needed.
+- **Future-Proof Cover Art URI & Zero-Actions Defense (`MediaSources`, `SpotifyMediaBridge`, `MochyMediaBrowser`):**
+  - Added `SpotifyMediaBridge.extractArtUri(MediaMetadata)` supporting `ALBUM_ART_URI`, `ART_URI`, `DISPLAY_ICON_URI`, and `MediaDescription.getIconUri()` with an asynchronous bounded daemon fetcher (`<= 2 MB`, 4-entry LRU, strict `https://`/`content://` scheme + DNS SSRF checks + up to 2 safe HTTPS redirect hops) — restoring album art for modern Media3 players that omit in-binder `Bitmap`s (e.g. BitChord v1.10.1).
+  - Added `MediaSources.effectiveActions(declaredActions, playbackState)` preserving explicit action bitmasks strictly while providing Play/Pause/Skip fallback (`566L`) when an active playing/paused/buffering player omits `actions` (`0L`).
+- **Verification:** Added `Fix153Check` (`42` cases) — **35/35** default ART suites (**7,066** assertions) + `LiveMediaCheck` (**24** cases) = **7,090** assertions passing.
+
 ## [3.3-fix.152] - 2026-11-29
 
 ### Zero-Cold-Start Media Probing & Low-RAM TV Popup Spike Reduction

@@ -294,8 +294,9 @@ final class MochyMediaBrowser {
     }
 
     static boolean canControl(String currentId, String requestedId, PlaybackState state, int key) {
-        return MediaSources.validId(currentId) && currentId.equals(requestedId) && validState(state)
-            && MediaSources.supports(state.getActions(), key, state.getState() == PlaybackState.STATE_PLAYING);
+        if (!MediaSources.validId(currentId) || !currentId.equals(requestedId) || !validState(state)) return false;
+        long actions = MediaSources.effectiveActions(state.getActions(), state.getState());
+        return MediaSources.supports(actions, key, state.getState() == PlaybackState.STATE_PLAYING);
     }
 
     static String extractSpotifyId(String packageName, String mediaId, String mediaUri) {
@@ -396,7 +397,8 @@ final class MochyMediaBrowser {
         response.spotifyId = spotifyId;
         response.youtubeId = youtubeId;
         response.liveLyric = liveLyric;
-        response.actions = state.getActions(); response.revision = revisionHex;
+        response.actions = MediaSources.effectiveActions(state.getActions(), state.getState());
+        response.revision = revisionHex;
         response.playback = new MusicPlayback(true, duration, state.getPosition(), state.getLastPositionUpdateTime(),
             state.getPlaybackSpeed(), state.getState());
         response.unchanged = response.revision.equals(knownRevision);

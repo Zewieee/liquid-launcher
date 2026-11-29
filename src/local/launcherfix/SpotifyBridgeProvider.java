@@ -16,12 +16,16 @@ public final class SpotifyBridgeProvider extends ContentProvider {
         IBinder value = reader;
         return value != null && value.isBinderAlive() ? value : null;
     }
+    static boolean isConnected() {
+        return reader() != null;
+    }
     @Override public boolean onCreate() { return true; }
     @Override public Bundle call(String method, String argument, Bundle extras) {
         if (Binder.getCallingUid() != 2000) throw new SecurityException("Only authorized ADB shell can connect");
         if (!"connect".equals(method) || extras == null || extras.getBinder("reader") == null)
             throw new IllegalArgumentException("Missing media reader");
         reader = extras.getBinder("reader");
+        LocalBridgeAutoStart.onBridgeConnected();
         Bundle result = new Bundle(); result.putBinder("owner", lifetime); return result;
     }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) { throw new UnsupportedOperationException(); }

@@ -30,6 +30,67 @@ public final class MediaSources {
         if (key==89 || key==90) return (actions & 256L)!=0;
         return false;
     }
+    /**
+     * Preserve explicit PlaybackState actions bitmasks strictly; only when an active playing,
+     * paused, or buffering app completely omits actions (0L) fall back to basic transport keys
+     * (PLAY | PAUSE | PLAY_PAUSE | PREVIOUS | NEXT = 566L).
+     */
+    public static long effectiveActions(long declaredActions, int playbackState) {
+        if (declaredActions > 0L) return declaredActions;
+        if (declaredActions == 0L && (playbackState == 3 || playbackState == 2 || playbackState == 6)) {
+            return 566L;
+        }
+        return 0L;
+    }
+    /** Validate public MediaMetadata artwork URIs (https:// remote or content:// provider only). */
+    public static boolean isSafeArtUri(String uri) {
+        if (uri == null || uri.isEmpty() || uri.length() > 2048) return false;
+        for (int i = 0; i < uri.length(); i++) {
+            char c = uri.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return false;
+        }
+        if (uri.startsWith("content://")) {
+            return uri.length() <= 1024 && uri.length() > 10 && !uri.contains("..");
+        }
+        if (uri.startsWith("https://")) {
+            try {
+                java.net.URI parsed = java.net.URI.create(uri);
+                return "https".equalsIgnoreCase(parsed.getScheme()) && isSafeRemoteHost(parsed.getHost());
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+    /** Reject loopback, link-local, RFC1918 private, and .local hosts for remote artwork fetches. */
+    public static boolean isSafeRemoteHost(String host) {
+        if (host == null || host.isEmpty() || host.length() > 255) return false;
+        String lower = host.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("[") && lower.endsWith("]")) {
+            lower = lower.substring(1, lower.length() - 1);
+        }
+        if ("localhost".equals(lower) || lower.endsWith(".localhost") || lower.endsWith(".local")) {
+            return false;
+        }
+        if (lower.equals("::1") || lower.equals("::") || lower.startsWith("fe80:")
+                || lower.startsWith("fc") || lower.startsWith("fd")) {
+            return false;
+        }
+        if (lower.startsWith("127.") || lower.startsWith("10.") || lower.startsWith("0.")
+                || lower.startsWith("169.254.") || lower.startsWith("192.168.")) {
+            return false;
+        }
+        if (lower.startsWith("172.")) {
+            int dot = lower.indexOf('.', 4);
+            if (dot > 4) {
+                try {
+                    int second = Integer.parseInt(lower.substring(4, dot));
+                    if (second >= 16 && second <= 31) return false;
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        return lower.indexOf('.') > 0;
+    }
     /** Compute clamped +/-10s seek destination for KEYCODE_MEDIA_REWIND (89) / FAST_FORWARD (90). */
     public static long seekTarget(long position, long updatedAt, float speed, int state, long duration, long nowElapsed, int key) {
         if ((key != 89 && key != 90) || position < 0) return -1L;
