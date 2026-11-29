@@ -48,6 +48,7 @@ final class SpotifyMetadata {
         final SystemMediaSessions system;
         final MochyMediaBrowser direct;
         final GenericMediaBrowser generic;
+        final PublicMusicBroadcasts broadcasts;
         private final Handler main = new Handler(Looper.getMainLooper());
         private final LinkedHashSet<Runnable> systemHolders = new LinkedHashSet<>();
         private final LinkedHashSet<Runnable> directHolders = new LinkedHashSet<>();
@@ -61,6 +62,7 @@ final class SpotifyMetadata {
             system = new SystemMediaSessions(appContext, dispatch);
             direct = new MochyMediaBrowser(appContext, dispatch);
             generic = new GenericMediaBrowser(appContext, dispatch);
+            broadcasts = new PublicMusicBroadcasts(appContext, dispatch);
             delayedStopSystem = () -> {
                 if (systemHolders.isEmpty()) system.stop();
             };
@@ -68,7 +70,10 @@ final class SpotifyMetadata {
                 if (directHolders.isEmpty()) direct.stop();
             };
             delayedStopGeneric = () -> {
-                if (genericHolders.isEmpty()) generic.stop();
+                if (genericHolders.isEmpty()) {
+                    generic.stop();
+                    broadcasts.stop();
+                }
             };
         }
 
@@ -132,6 +137,7 @@ final class SpotifyMetadata {
                 main.removeCallbacks(delayedStopGeneric);
                 genericHolders.add(listener);
                 generic.start();
+                broadcasts.start();
             } else {
                 genericHolders.remove(listener);
                 if (genericHolders.isEmpty()) {
@@ -159,6 +165,7 @@ final class SpotifyMetadata {
                 if (genericHolders.isEmpty()) {
                     main.removeCallbacks(delayedStopGeneric);
                     generic.stop();
+                    broadcasts.stop();
                 }
             };
             if (Looper.myLooper() == Looper.getMainLooper()) task.run();
@@ -230,6 +237,7 @@ final class SpotifyMetadata {
     private final SystemMediaSessions system;
     private final MochyMediaBrowser direct;
     private final GenericMediaBrowser generic;
+    private final PublicMusicBroadcasts broadcasts;
     private String revision = "";
     private final long activeIntervalMs;
     private final int maxDecodeSide;
@@ -260,6 +268,8 @@ final class SpotifyMetadata {
                     sent=direct.control(id,key);
                 } else if (generic.owns(id)) {
                     sent=generic.control(id,key);
+                } else if (broadcasts.owns(id)) {
+                    sent=broadcasts.control(id,key);
                 } else {
                 IBinder bridge=SpotifyBridgeProvider.reader();
                 if(bridge!=null) {
@@ -289,6 +299,7 @@ final class SpotifyMetadata {
         system = hub.system;
         direct = hub.direct;
         generic = hub.generic;
+        broadcasts = hub.broadcasts;
     }
     void start() { start(this); }
     void stop() { stop(this); }
@@ -351,14 +362,19 @@ final class SpotifyMetadata {
                     connected = true;
                 } else {
                     boolean requestedUnknown = !requestedSource.isEmpty()
-                        && !direct.owns(requestedSource) && !generic.owns(requestedSource);
-                    needsGeneric = requestedSource.isEmpty() || generic.owns(requestedSource) || requestedUnknown;
+                        && !direct.owns(requestedSource) && !generic.owns(requestedSource)
+                        && !broadcasts.owns(requestedSource);
+                    needsGeneric = requestedSource.isEmpty() || generic.owns(requestedSource)
+                        || broadcasts.owns(requestedSource) || requestedUnknown;
                     if (!requestedUnknown) {
-                        Response directFallback=null, genericFallback=null;
+                        Response directFallback=null, genericFallback=null, broadcastFallback=null;
                         try {
                             if (requestedSource.isEmpty() || direct.owns(requestedSource))
                                 directFallback=direct.read(knownRevision,maxDecodeSide);
-                            if (needsGeneric) genericFallback=generic.read(knownRevision,maxDecodeSide,requestedSource);
+                            if (requestedSource.isEmpty() || generic.owns(requestedSource))
+                                genericFallback=generic.read(knownRevision,maxDecodeSide,requestedSource);
+                            if (requestedSource.isEmpty() || broadcasts.owns(requestedSource))
+                                broadcastFallback=broadcasts.read(knownRevision,requestedSource);
                             if (genericFallback != null && (directFallback == null
                                     || genericFallback.playback.playing() && !directFallback.playback.playing())) {
                                 if (directFallback != null && directFallback.art != null && !directFallback.art.isRecycled()) {
@@ -370,6 +386,12 @@ final class SpotifyMetadata {
                                     genericFallback.art.recycle();
                                 }
                                 response=mergeSources(directFallback, genericFallback); connected=true;
+                            } else if (broadcastFallback != null) {
+                                response=broadcastFallback; connected=true;
+                            }
+                            if (connected && broadcastFallback != null && response != broadcastFallback
+                                    && !broadcastFallback.source.equals(response.source)) {
+                                response=mergeSources(response, broadcastFallback);
                             }
                         } catch(Exception unavailable) {
                             if (directFallback != null && directFallback.art != null && !directFallback.art.isRecycled()) {

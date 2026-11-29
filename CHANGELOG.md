@@ -2,6 +2,14 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.151] - 2026-11-29
+
+### Zero-`dex2oat` Verification, `LiquidGlassRoot` De-Thrash & Tier-4 Public Music Broadcasts
+- **Tier-4 Zero-ADB Music Discovery (`PublicMusicBroadcasts`, `SpotifyMetadata`):** Added a dynamic, zero-permission `BroadcastReceiver` (registered only while `DirectHub` is active, never waking in background) supporting standard public music broadcasts (`com.spotify.music.metadatachanged`/`playbackstatechanged`, `com.miui.player.*`, `com.android.music.*`, `com.htc.music.*`, `fm.last.android.*`) with Spotify track ID extraction, seconds/ms duration normalization, 15-minute stale-pause expiry, and `AudioManager.dispatchMediaKeyEvent` transport controls (`Play/Pause`, `Next`, `Previous`).
+- **`LiquidGlassRoot` & `GlassPolicy` De-Thrash:** Stopped spawning the idle `LiquidGlassRoot` worker thread, bypassed per-frame `dispatchDraw` surface scans and per-D-pad `ValueAnimator` allocations in host smali, and converted `GlassPolicy.pulse` into a zero-op ABI stub.
+- **Host Smali `dex2oat` Fix:** Fixed the register type clash in `AppLibraryDialog.label(ResolveInfo)` so `cmd package compile -m speed` completes with zero verification errors.
+- **CI & Verification:** Upgraded `actions/setup-python@v6` (zero Node.js 20 deprecation warnings across all workflows); added `Fix151Check` (`21` cases) — **33/33** default ART suites (**6,997** assertions) passing.
+
 ## [3.3-fix.150] - 2026-11-29
 
 ### Liquid Glass Retirement, Parallel Pipelines & Live-Wallpaper Adaptation
