@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -32,7 +32,7 @@ jobs:
           python3 package-reading.py
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -68,7 +68,7 @@ jobs:
           jar cf bridge/bridge.jar -C bridge/classes .
           "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --output bridge/dex bridge/bridge.jar
 
-          echo "4. Compiling 34 ART verification suites..."
+          echo "4. Compiling 35 ART verification suites..."
           find validation -name '*.java' > build/validation.list
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:build/stubs.jar:build/loader.jar:bridge/bridge.jar:$LIBS_CP" -d validation/classes @build/validation.list
           jar cf validation/checks.jar -C validation/classes .

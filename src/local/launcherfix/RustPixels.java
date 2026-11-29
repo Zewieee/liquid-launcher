@@ -2,13 +2,12 @@ package local.launcherfix;
 
 import android.util.Log;
 import com.gathin.tvhome.IconMaterialRenderer$Plate;
-import com.gathin.tvhome.LiquidLensKernel$Geometry;
 import java.util.Arrays;
 
-/** Independent parity guards keep an unsupported kernel on its Java implementation. */
+/** Independent parity guard keeps unsupported icon recolouring on its Java implementation. */
 final class RustPixels {
-    private static int iconState, lensState;
-    private static boolean iconLogged, lensLogged;
+    private static int iconState;
+    private static boolean iconLogged;
     private static final int MAX_PIXELS = 4194304;
     private RustPixels() {}
 
@@ -37,30 +36,6 @@ final class RustPixels {
         }
     }
 
-    static synchronized boolean lens(int[] src, int[] dst, LiquidLensKernel$Geometry g,
-            int sw, int sh, float x, float y, float lw, float lh, float strength, float glass) {
-        if (g == null || src == null || dst == null || !size(sw,sh,src.length)
-                || !size(g.width,g.height,dst.length) || sw < 2 || sh < 2) return false;
-        try {
-            if (lensState == 0) {
-                lensState = 2;
-                if (RustBlur.ready() && probeLens()) lensState = 1;
-                if (lensState != 1) Log.w("LiquidRustPixels", "Lens parity unavailable; using Java");
-            }
-            boolean success = lensState == 1 && lensNative(src,dst,g.alpha,g.offsetX,g.offsetY,g.dispersion,
-                sw,sh,g.width,g.height,x,y,lw,lh,strength,glass);
-            if (success && !lensLogged) {
-                lensLogged = true;
-                Log.i("LiquidRustPixels", "Lens backend=Rust; first image processed");
-            }
-            return success;
-        } catch (LinkageError | RuntimeException | OutOfMemoryError error) {
-            lensState = 2;
-            Log.w("LiquidRustPixels", "Lens using Java", error);
-            return false;
-        }
-    }
-
     private static boolean size(int w, int h, int length) {
         return w > 0 && h > 0 && (long)w*h <= MAX_PIXELS && (long)w*h <= length;
     }
@@ -84,25 +59,6 @@ final class RustPixels {
         }
         return true;
     }
-    private static boolean probeLens() {
-        int[] src=pattern(23*17);
-        for (int mode=0;mode<8;mode++) {
-            LiquidLensKernel$Geometry g=new LiquidLensKernel$Geometry(13,9,20,14,
-                (mode&1)==0 ? 0 : 5,3,0,0);
-            // Also fill here: the compile stub constructor does not populate geometry.
-            FastPixelOps.fillGeometry(g);
-            int[] java=new int[117], rust=new int[117];
-            float x=(mode&2)==0 ? -4 : 16, y=(mode&2)==0 ? -3 : 10;
-            float strength=(mode&4)==0 ? 0 : 7, glass=(mode&1)==0 ? 0 : 1;
-            FastPixelOps.lensJava(src,java,g,23,17,x,y,20,14,strength,glass);
-            if (!lensNative(src,rust,g.alpha,g.offsetX,g.offsetY,g.dispersion,
-                    23,17,13,9,x,y,20,14,strength,glass) || !Arrays.equals(java,rust)) return false;
-        }
-        return true;
-    }
     private static native boolean recolourNative(int[] pixels,int w,int h,int color,
         boolean transparent,boolean glass,boolean found,int red,int green,int blue);
-    private static native boolean lensNative(int[] src,int[] dst,int[] alpha,float[] ox,float[] oy,
-        float[] dispersion,int sw,int sh,int w,int h,
-        float x,float y,float lw,float lh,float strength,float glass);
 }

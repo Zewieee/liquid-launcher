@@ -4,17 +4,14 @@
 #include <stdlib.h>
 
 typedef uint8_t (*IconKernel)(const int32_t*,int32_t*,int,int,int,int,int,int,int,int,int,int);
-typedef uint8_t (*LensKernel)(const int32_t*,int32_t*,const int32_t*,const float*,const float*,const float*,int,int,int,int,float,float,float,float,float,float);
 
 typedef struct {int32_t locations[11];float values[38];int32_t check_error;} VideoDraw;
 typedef uint8_t (*VideoKernel)(const VideoDraw*);
 
-// Reusable scratch buffers guarded by s_scratch_lock across lp_icon, lp_lens, and lp_trim.
+// Reusable icon scratch buffer guarded by s_scratch_lock across lp_icon and lp_trim.
 static pthread_mutex_t s_scratch_lock = PTHREAD_MUTEX_INITIALIZER;
 static jint *s_icon_out = NULL;
 static size_t s_icon_cap = 0;
-static jint *s_lens_out = NULL;
-static size_t s_lens_cap = 0;
 
 static int clear_exception(JNIEnv *e) {
     if ((*e)->ExceptionCheck(e)) {
@@ -40,9 +37,6 @@ void lp_trim(void) {
     free(s_icon_out);
     s_icon_out = NULL;
     s_icon_cap = 0;
-    free(s_lens_out);
-    s_lens_out = NULL;
-    s_lens_cap = 0;
     pthread_mutex_unlock(&s_scratch_lock);
 }
 
@@ -93,48 +87,4 @@ jboolean lp_icon(JNIEnv *e,jintArray pixels,jint w,jint h,jint color,jboolean tr
     if (clear_exception(e)) ok=JNI_FALSE;
     pthread_mutex_unlock(&s_scratch_lock);
     return ok;
-}
-
-jboolean lp_lens(JNIEnv *e,jintArray src,jintArray dst,jintArray alpha,
-        jfloatArray ox,jfloatArray oy,jfloatArray dispersion,
-        jint sw,jint sh,jint w,jint h,jfloat x,jfloat y,jfloat lw,jfloat lh,jfloat strength,jfloat glass,
-        LensKernel kernel) {
-    if (!src || !dst || !alpha || !ox || !oy || !dispersion || sw<2 || sh<2 || sw>8192 || sh>8192) return JNI_FALSE;
-    if (!valid(sw,sh,(*e)->GetArrayLength(e,src)) || !valid(w,h,(*e)->GetArrayLength(e,dst))
-        || !valid(w,h,(*e)->GetArrayLength(e,alpha)) || !valid(w,h,(*e)->GetArrayLength(e,ox))
-        || !valid(w,h,(*e)->GetArrayLength(e,oy)) || !valid(w,h,(*e)->GetArrayLength(e,dispersion))) {
-        clear_exception(e);
-        return JNI_FALSE;
-    }
-    jint *s=NULL,*a=NULL,*out=NULL;
-    jfloat *px=NULL,*py=NULL,*d=NULL;
-    jboolean ok=JNI_FALSE;
-    s=(*e)->GetIntArrayElements(e,src,NULL);if (!s) goto release_inputs;
-    a=(*e)->GetIntArrayElements(e,alpha,NULL);if (!a) goto release_inputs;
-    px=(*e)->GetFloatArrayElements(e,ox,NULL);if (!px) goto release_inputs;
-    py=(*e)->GetFloatArrayElements(e,oy,NULL);if (!py) goto release_inputs;
-    d=(*e)->GetFloatArrayElements(e,dispersion,NULL);if (!d) goto release_inputs;
-    pthread_mutex_lock(&s_scratch_lock);
-    out=ensure_scratch(&s_lens_out,&s_lens_cap,(size_t)w*(size_t)h);
-    if (out) {
-        ok=kernel(s,out,a,px,py,d,sw,sh,w,h,x,y,lw,lh,strength,glass);
-    }
-    (*e)->ReleaseFloatArrayElements(e,dispersion,d,JNI_ABORT);
-    (*e)->ReleaseFloatArrayElements(e,oy,py,JNI_ABORT);
-    (*e)->ReleaseFloatArrayElements(e,ox,px,JNI_ABORT);
-    (*e)->ReleaseIntArrayElements(e,alpha,a,JNI_ABORT);
-    (*e)->ReleaseIntArrayElements(e,src,s,JNI_ABORT);
-    if (ok) (*e)->SetIntArrayRegion(e,dst,0,w*h,out);
-    if (clear_exception(e)) ok=JNI_FALSE;
-    pthread_mutex_unlock(&s_scratch_lock);
-    return ok;
-release_inputs:
-    clear_exception(e);
-    if(d) (*e)->ReleaseFloatArrayElements(e,dispersion,d,JNI_ABORT);
-    if(py) (*e)->ReleaseFloatArrayElements(e,oy,py,JNI_ABORT);
-    if(px) (*e)->ReleaseFloatArrayElements(e,ox,px,JNI_ABORT);
-    if(a) (*e)->ReleaseIntArrayElements(e,alpha,a,JNI_ABORT);
-    if(s) (*e)->ReleaseIntArrayElements(e,src,s,JNI_ABORT);
-    clear_exception(e);
-    return JNI_FALSE;
 }

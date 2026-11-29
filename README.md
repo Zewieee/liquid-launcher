@@ -6,7 +6,7 @@
 
 [![CI Build & Security Audit](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml)
 [![Lyric Providers Health](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml)
-[![Version](https://img.shields.io/badge/release-v3.3--fix.149-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/release-v3.3--fix.150-0ea5e9?style=flat-square)](CHANGELOG.md)
 [![Android API](https://img.shields.io/badge/Android_TV-API_26%2B-3ddc84?style=flat-square&logo=android&logoColor=white)](#prerequisites)
 [![Rust](https://img.shields.io/badge/Rust-1.85.1_(JNI)-f97316?style=flat-square&logo=rust&logoColor=white)](#architecture)
 [![Page Size](https://img.shields.io/badge/ELF_Alignment-16_KB-6366f1?style=flat-square)](#key-features)
@@ -23,7 +23,7 @@
 
 ## Overview
 
-**Liquid Launcher** is an Android TV launcher overlay crafted around **frameless translucent glass**, **D-pad-first ergonomics**, and **fluid 60fps motion**. Built as a hybrid **Java + zero-dependency Rust/JNI** overlay (92 Java modules, 4 native Rust/C modules, an optional ADB media bridge, and 31 automated on-device ART verification suites), it turns an Android TV home screen into a cohesive living-room media experience—without invasive permissions, background bloat, or closed black-box dependencies.
+**Liquid Launcher** is an Android TV launcher overlay crafted around **frameless translucent glass**, **D-pad-first ergonomics**, and **fluid 60fps motion**. Built as a hybrid **Java + zero-dependency Rust/JNI** overlay (92 Java modules, 4 native Rust/C modules, an optional ADB media bridge, and 32 automated on-device ART verification suites), it turns an Android TV home screen into a cohesive living-room media experience—without invasive permissions, background bloat, or closed black-box dependencies.
 
 > **Copyright & Scope Notice:** This repository contains **100% original overlay source code** (`src/`, `native/`, `bridge/`, `stubs/`, `validation/`, and build tooling). Decompiled third-party base APK assets (`work/`), prebuilt `.apk`/`.jar` binaries, signing keystores, and local environment files are intentionally excluded. See [SECURITY.md](SECURITY.md) and [Quick Start](#quick-start) for build prerequisites.
 
@@ -49,10 +49,10 @@
 ## Key Features
 
 ### 1. Liquid Glass UI & Native Rust/JNI Graphics
-- **Frameless Translucent Surfaces:** Unified glass materials (`GlassPolicy`, `AppFocusGlass`, `DockGlass`) with depth-aware focus motion (`HomeDepthMotion`, `DepthMotionMath`) and custom D-pad navigation across the dock, folders, settings, and control panel.
+- **Frameless Translucent Surfaces:** Unified frosted Clear Glass materials (`GlassPolicy`, `AppFocusGlass`, `DockGlass`) with depth-aware focus motion (`HomeDepthMotion`) and custom D-pad navigation across the dock, folders, settings, and control panel.
 - **Zero-Dependency Rust/JNI Engine (`native/`):**
   - High-speed native blur with explicit scratch-buffer trimming (`lib.rs`, `RustBlur`).
-  - Optical glass lens sampling & color recoloring (`pixels.rs`, `RustPixels`).
+  - Native icon material color recoloring (`pixels.rs`, `RustPixels`).
   - Native GLESv2 video wallpaper frame rendering (`video.rs`, `RustVideo`).
   - Strict `-Wall -Wextra -Werror` C JNI shim (`pixels_jni.c`), built for `armeabi-v7a` and `arm64-v8a` with **16 KB ELF page alignment** (`-Wl,-z,max-page-size=16384`) and audited dynamic library allowlists.
 - **Live Wallpaper & Theme Engine:** Gallery, video wallpaper previews, smooth dock-to-wallpaper transitions, and automatic palette extraction (`WallpaperTheme`, `WallpaperRenderer`, `WallpaperVideo`).
@@ -80,8 +80,8 @@
 
 ```mermaid
 flowchart LR
-    subgraph TV["Android TV Home Overlay (Java · 91 modules)"]
-        UI["Liquid Glass Home & Dock\n(AppFocusGlass · DockMusicPill · Folders)"]
+    subgraph TV["Android TV Home Overlay (Java · 92 modules)"]
+        UI["Clear Glass Home & Dock\n(AppFocusGlass · DockMusicPill · Folders)"]
         STAGE["Music Stage Popup\n(MiniPlayer · MusicVisualizerView · RubyLyricsView)"]
         HUB["Media & Lyrics Orchestrator\n(DirectHub · LiveLyrics · MemoryTrimmer)"]
         KURO["Offline Kuromoji\n(JapaneseRomaji · SHA-256 pinned)"]
@@ -89,7 +89,7 @@ flowchart LR
 
     subgraph NATIVE["Rust + C JNI Engine (libliquid_blur.so)"]
         BLUR["Blur & Buffer Trim (lib.rs)"]
-        PIX["Lens & Recolour (pixels.rs)"]
+        PIX["Icon Recolour (pixels.rs)"]
         VID["GLESv2 Video Backdrop (video.rs)"]
     end
 
@@ -141,12 +141,12 @@ Security rules are enforced in code, build scripts, and tests—see [SECURITY.md
 ```text
 liquid-launcher/
 ├── src/                  # 92 Java overlay classes (Glass UI, Media3/MediaSession, 7-source Lyrics, Visualizer)
-├── native/               # Zero-dependency Rust + C JNI library (blur, lens/recolour, GLESv2 video)
+├── native/               # Zero-dependency Rust + C JNI library (blur, icon recolour, GLESv2 video)
 ├── bridge/               # Optional ADB app_process helper for public MediaSession metadata
 ├── stubs/ & stubs-extra/ # Compile-time API stubs for the host launcher layer
 ├── libs/checksums.json   # Pinned SHA-256 hashes for Kuromoji & SnakeYAML jars
 ├── scripts/              # env.ps1 (.env loader) & fetch-libs.ps1 (verified Maven downloader)
-├── validation/           # 34 ART test sources (31 default suites + live network/media checks)
+├── validation/           # 35 ART test sources (32 default suites + live network/media checks)
 ├── package-reading.py    # SHA-256 verifier & Kuromoji dictionary resource packager
 ├── build.ps1             # Parameterized build script (-CompileOnly or full signed APK)
 ├── .env.example          # Local configuration template (copy to gitignored .env)
@@ -213,14 +213,14 @@ Copy-Item .env.example .env
 
 ## On-Device Verification
 
-Liquid Launcher ships with **31 default ART verification suites** (plus optional `-Live` media and `-LiveLyrics` network checks) that execute directly on an Android TV device via `app_process` and automatically clean up temporary files in `/data/local/tmp` when finished:
+Liquid Launcher ships with **32 default ART verification suites** (plus optional `-Live` media and `-LiveLyrics` network checks) that execute directly on an Android TV device via `app_process` and automatically clean up temporary files in `/data/local/tmp` when finished:
 
 ```powershell
 # Build overlay + bridge first
 .\build.ps1 -CompileOnly -SkipNative
 .\bridge\build.ps1
 
-# Run all 31 offline ART suites (metadata, visualizer, lyric matching, ruby layout, memory/perf, security)
+# Run all 32 offline ART suites (metadata, visualizer, lyric matching, ruby layout, memory/perf, security)
 .\validation\run-checks.ps1 -Tv 192.168.1.100:5555
 
 # Include live network parallel lyrics check
@@ -229,7 +229,7 @@ Liquid Launcher ships with **31 default ART verification suites** (plus optional
 
 ### Continuous Integration & Upstream Maintenance
 
-- **CI Build & Security Gate ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Runs on every push and pull request to verify zero leaked secrets/binaries (`scripts/check-maintenance.py --offline`), validate SHA-256 checksums of Maven dependencies, compile all 92 Java overlay modules + ADB bridge + 34 validation classes + D8 DEX archives against Android API 35, and run `cargo check` on the Rust `1.85.1` JNI crate.
+- **CI Build & Security Gate ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Runs on every push and pull request to verify zero leaked secrets/binaries (`scripts/check-maintenance.py --offline`), validate SHA-256 checksums of Maven dependencies, compile all 92 Java overlay modules + ADB bridge + 35 validation classes + D8 DEX archives against Android API 35, and run `cargo check` on the Rust `1.85.1` JNI crate.
 - **Weekly Lyric Provider Health Monitor ([`.github/workflows/provider-health.yml`](.github/workflows/provider-health.yml)):** Automatically probes all 7 parallel HTTPS lyric endpoints every week (and on manual `workflow_dispatch`) and publishes a live latency/status table to the GitHub Actions job summary. You can also run it locally anytime:
   ```powershell
   python scripts/check-maintenance.py

@@ -23,19 +23,6 @@ public final class FastPixelOps {
     private static int[] blurTG = new int[0];
     private static int[] blurTB = new int[0];
 
-    private static final float LIGHT_X;
-    private static final float LIGHT_Y;
-    static {
-        float fSqrt = (float) Math.sqrt(1.0000999f);
-        if (fSqrt < 1.0E-4f) {
-            LIGHT_X = -0.7071f;
-            LIGHT_Y = -0.7071f;
-        } else {
-            LIGHT_X = (-0.65f) / fSqrt;
-            LIGHT_Y = (-0.76f) / fSqrt;
-        }
-    }
-
     private FastPixelOps() {}
 
     /** Mild unsharp mask for covers that are enlarged for the popup; rotates 3 row buffers (1 getPixels/row). */
@@ -91,10 +78,6 @@ public final class FastPixelOps {
             }
         }
         return bitmap;
-    }
-
-    private static float clampF(float f, float min, float max) {
-        return Math.max(min, Math.min(max, f));
     }
 
     private static int clampByte(float f) {
@@ -198,238 +181,13 @@ public final class FastPixelOps {
         }
     }
 
-    /** Glass geometry preserves refraction and clipping without a bright specular rim. */
+    /** Liquid Glass lens retired in fix.150; zero-allocation no-op preserved for smali ABI. */
     public static void fillGeometry(LiquidLensKernel$Geometry g) {
-        int i3 = g.width;
-        int i4 = g.height;
-        float f11 = g.lensWidth;
-        float f12 = g.lensHeight;
-        float f13 = g.radius;
-        float f14 = g.bevel;
-        int[] alpha = g.alpha;
-        float[] offsetX = g.offsetX;
-        float[] offsetY = g.offsetY;
-        float[] dispersion = g.dispersion;
-        float[] specular = g.specular;
-        if (specular != null) {
-            Arrays.fill(specular, 0, Math.min(specular.length, i3 * i4), 0.0f);
-        }
-
-        float f15 = f11 / i3;
-        float f16 = f12 / i4;
-        float fMax = Math.max(f15, f16) * 1.25f;
-        float f17 = f12 * 0.5f;
-        float f19 = f11 * 0.5f;
-        int i7 = 0;
-        for (int i6 = 0; i6 < i4; i6++) {
-            float f18 = ((i6 + 0.5f) * f16) - f17;
-            float fAbs2 = (Math.abs(f18) - f17) + f13;
-            float fMax3 = Math.max(fAbs2, 0.0f);
-            float fMax3Sq = fMax3 * fMax3;
-            for (int i8 = 0; i8 < i3; i8++, i7++) {
-                float f20 = ((i8 + 0.5f) * f15) - f19;
-                float fAbs = (Math.abs(f20) - f19) + f13;
-                float fMax2 = Math.max(fAbs, 0.0f);
-                float fSqrt = (fMax2 == 0.0f && fMax3 == 0.0f)
-                    ? 0.0f
-                    : (float) Math.sqrt(fMax3Sq + (fMax2 * fMax2));
-                float fMin = (Math.min(Math.max(fAbs, fAbs2), 0.0f) + fSqrt) - f13;
-                int iClamp = (int) ((clampF(0.5f - (fMin / fMax), 0.0f, 1.0f) * 255.0f) + 0.5f);
-                alpha[i7] = iClamp;
-                if (iClamp != 0) {
-                    float f8, f9;
-                    if (fSqrt > 1.0E-4f) {
-                        f8 = (fMax2 / fSqrt) * (f20 < 0.0f ? -1.0f : 1.0f);
-                        f9 = (fMax3 / fSqrt) * (f18 >= 0.0f ? 1.0f : -1.0f);
-                    } else if (fAbs > fAbs2) {
-                        f8 = f20 < 0.0f ? -1.0f : 1.0f;
-                        f9 = 0.0f;
-                    } else {
-                        f8 = 0.0f;
-                        f9 = f18 < 0.0f ? -1.0f : 1.0f;
-                    }
-                    float f27 = -fMin;
-                    float fClamp3 = 1.0f / ((clampF(f27 / f14, 0.0f, 1.0f) * 4.0f) + 1.0f);
-                    float f28 = ((fClamp3 * fClamp3) - 0.04f) / 0.96f;
-                    offsetX[i7] = (-f8) * f28;
-                    offsetY[i7] = (-f9) * f28;
-                    dispersion[i7] = f28 * 0.16f;
-                }
-            }
-        }
     }
 
-    /** Bit-exact lens renderer with single-fetch RGB interpolation when dispersion vanishes. */
+    /** Liquid Glass lens retired in fix.150; zero-allocation no-op preserved for smali ABI. */
     public static void renderLens(Bitmap bitmap, Bitmap bitmap2, float f, float f2,
                                   float f3, float f4, float f5, float f6, float f7, float f8) {
-        synchronized (Shamsi.class) {
-            if (bitmap == null || bitmap2 == null || bitmap.isRecycled() || bitmap2.isRecycled()
-                    || f3 <= 0.0f || f4 <= 0.0f || !bitmap2.isMutable()) {
-                return;
-            }
-            int width = bitmap2.getWidth();
-            int height = bitmap2.getHeight();
-            if (width <= 0 || height <= 0 || (long) width * height > Integer.MAX_VALUE) return;
-            int width2 = bitmap.getWidth();
-            int height2 = bitmap.getHeight();
-            if (width2 < 2 || height2 < 2 || width2 > 8192 || height2 > 8192) return;
-
-            int generationId = bitmap.getGenerationId();
-            if (Shamsi.sourceBitmap != bitmap || Shamsi.sourceGeneration != generationId
-                    || Shamsi.sourceW != width2 || Shamsi.sourceH != height2 || Shamsi.sourcePixels == null) {
-                int count = width2 * height2;
-                if (Shamsi.sourcePixels == null || Shamsi.sourcePixels.length < count) {
-                    Shamsi.sourcePixels = new int[count];
-                }
-                bitmap.getPixels(Shamsi.sourcePixels, 0, width2, 0, 0, width2, height2);
-                Shamsi.sourceBitmap = bitmap;
-                Shamsi.sourceGeneration = generationId;
-                Shamsi.sourceW = width2;
-                Shamsi.sourceH = height2;
-            }
-            int outCount = width * height;
-            if (Shamsi.resultPixels == null || Shamsi.resultPixels.length < outCount) {
-                Shamsi.resultPixels = new int[outCount];
-            }
-            float f9 = LIGHT_X;
-            float f10 = LIGHT_Y;
-            float fMax = Math.max(0.0f, Math.min(f5, Math.min(f3, f4) * 0.5f));
-            float fMax2 = Math.max(1.0f, f6);
-
-            LiquidLensKernel$Geometry[] cache = Shamsi.CACHE;
-            LiquidLensKernel$Geometry geom = null;
-            for (int i3 = 0; i3 < 8; i3++) {
-                LiquidLensKernel$Geometry cand = cache[i3];
-                if (cand != null && cand.width == width && cand.height == height
-                        && Math.abs(cand.lensWidth - f3) < 0.01f
-                        && Math.abs(cand.lensHeight - f4) < 0.01f
-                        && Math.abs(cand.radius - fMax) < 0.01f
-                        && Math.abs(cand.bevel - fMax2) < 0.01f
-                        && Math.abs(cand.lightX - f9) < 0.02f
-                        && Math.abs(cand.lightY - f10) < 0.02f) {
-                    geom = cand;
-                    break;
-                }
-            }
-            if (geom == null) {
-                geom = new LiquidLensKernel$Geometry(width, height, f3, f4, fMax, fMax2, f9, f10);
-                int slot = Shamsi.nextCache;
-                cache[slot] = geom;
-                Shamsi.nextCache = (slot + 1) % 8;
-            }
-
-            if (!RustPixels.lens(Shamsi.sourcePixels, Shamsi.resultPixels, geom, width2, height2,
-                    f, f2, f3, f4, f7, f8)) {
-                lensJava(Shamsi.sourcePixels, Shamsi.resultPixels, geom, width2, height2,
-                    f, f2, f3, f4, f7, f8);
-            }
-            bitmap2.setPixels(Shamsi.resultPixels, 0, width, 0, 0, width, height);
-        }
-    }
-
-    static void lensJava(int[] source, int[] result, LiquidLensKernel$Geometry geom, int width2, int height2,
-                         float f, float f2, float f3, float f4, float f7, float f8) {
-        if (geom == null || source == null || result == null
-                || width2 < 2 || height2 < 2 || width2 > 8192 || height2 > 8192) return;
-        int width = geom.width, height = geom.height;
-        if (width <= 0 || height <= 0
-                || (long) width2 * height2 > source.length
-                || (long) width * height > result.length) return;
-            float fClamp = clampF(f8, 0.0f, 1.0f);
-            float fMax3 = ((0.6f * fClamp) + 1.0f) * Math.max(0.0f, f7);
-            float f13 = f3 / width;
-            float f14 = f4 / height;
-
-            int[] alphaArr = geom.alpha;
-            float[] offXArr = geom.offsetX;
-            float[] offYArr = geom.offsetY;
-            float[] dispArr = geom.dispersion;
-            int[] srcPixels = source;
-            int[] dstPixels = result;
-            float maxX = width2 - 1.001f;
-            float maxY = height2 - 1.001f;
-
-            int i5 = 0;
-            for (int i6 = 0; i6 < height; i6++) {
-                float f15 = ((i6 + 0.5f) * f14) + f2;
-                for (int i7 = 0; i7 < width; i7++, i5++) {
-                    int i8 = alphaArr[i5];
-                    if (i8 == 0) {
-                        dstPixels[i5] = 0;
-                        continue;
-                    }
-                    float f16 = ((i7 + 0.5f) * f13) + f;
-                    float f17 = offXArr[i5] * fMax3;
-                    float f18 = offYArr[i5] * fMax3;
-                    float f19 = dispArr[i5];
-                    float f20 = 1.0f - f19;
-                    float rx = (f17 * f20) + f16;
-                    float ry = (f20 * f18) + f15;
-                    float gx = f16 + f17;
-                    float gy = f15 + f18;
-                    float f21 = f19 + 1.0f;
-                    float bx = (f17 * f21) + f16;
-                    float by = (f18 * f21) + f15;
-
-                    int chR, chG, chB;
-                    if (rx == gx && gx == bx && ry == gy && gy == by) {
-                        float cx = clampF(gx - 0.5f, 0.0f, maxX);
-                        float cy = clampF(gy - 0.5f, 0.0f, maxY);
-                        int ix = (int) cx;
-                        int iy = (int) cy;
-                        float fx = cx - ix;
-                        float fy = cy - iy;
-                        int base = (iy * width2) + ix;
-                        int p00 = srcPixels[base];
-                        int p01 = srcPixels[base + 1];
-                        int row2 = base + width2;
-                        int p10 = srcPixels[row2];
-                        int p11 = srcPixels[row2 + 1];
-
-                        int r00 = (p00 >>> 16) & 255, r01 = (p01 >>> 16) & 255;
-                        int r10 = (p10 >>> 16) & 255, r11 = (p11 >>> 16) & 255;
-                        float rTop = ((r01 - r00) * fx) + r00;
-                        chR = (int) ((((((r11 - r10) * fx) + r10) - rTop) * fy) + rTop + 0.5f);
-
-                        int g00 = (p00 >>> 8) & 255, g01 = (p01 >>> 8) & 255;
-                        int g10 = (p10 >>> 8) & 255, g11 = (p11 >>> 8) & 255;
-                        float gTop = ((g01 - g00) * fx) + g00;
-                        chG = (int) ((((((g11 - g10) * fx) + g10) - gTop) * fy) + gTop + 0.5f);
-
-                        int b00 = p00 & 255, b01 = p01 & 255;
-                        int b10 = p10 & 255, b11 = p11 & 255;
-                        float bTop = ((b01 - b00) * fx) + b00;
-                        chB = (int) ((((((b11 - b10) * fx) + b10) - bTop) * fy) + bTop + 0.5f);
-                    } else {
-                        chR = sampleChannelFast(srcPixels, width2, maxX, maxY, rx, ry, 16);
-                        chG = sampleChannelFast(srcPixels, width2, maxX, maxY, gx, gy, 8);
-                        chB = sampleChannelFast(srcPixels, width2, maxX, maxY, bx, by, 0);
-                    }
-
-                    int outR = Math.max(0, Math.min(255, (int) ((chR * 0.97f) + 7.65f)));
-                    int outG = Math.max(0, Math.min(255, (int) ((chG * 0.97f) + 7.65f)));
-                    int outB = Math.max(0, Math.min(255, (int) ((chB * 0.97f) + 7.65f)));
-                    dstPixels[i5] = (i8 << 24) | (outR << 16) | (outG << 8) | outB;
-                }
-            }
-    }
-
-    private static int sampleChannelFast(int[] srcPixels, int width2, float maxX, float maxY,
-                                         float x, float y, int shift) {
-        float fClamp = clampF(x - 0.5f, 0.0f, maxX);
-        float fClamp2 = clampF(y - 0.5f, 0.0f, maxY);
-        int i2 = (int) fClamp;
-        int i3 = (int) fClamp2;
-        float f3 = fClamp - i2;
-        float f4 = fClamp2 - i3;
-        int i5 = (i3 * width2) + i2;
-        int i6 = (srcPixels[i5] >>> shift) & 255;
-        int i7 = (srcPixels[i5 + 1] >>> shift) & 255;
-        int i8 = i5 + width2;
-        int i9 = (srcPixels[i8] >>> shift) & 255;
-        int i10 = (srcPixels[i8 + 1] >>> shift) & 255;
-        float f5 = ((i7 - i6) * f3) + i6;
-        return (int) ((((((i10 - i9) * f3) + i9) - f5) * f4) + f5 + 0.5f);
     }
 
     /** Bit-exact icon recolouring that hoists row-invariant Math.pow out of the inner pixel loop. */

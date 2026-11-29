@@ -2,6 +2,7 @@ package local.launcherfix;
 
 import android.content.Context;
 import android.graphics.SurfaceTexture;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
@@ -341,6 +342,25 @@ public final class WallpaperVideo {
         }
     }
 
+    static int readRotation(ParcelFileDescriptor descriptor) {
+        if (descriptor == null) return 0;
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(descriptor.getFileDescriptor());
+            String raw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            return raw == null ? 0 : Integer.parseInt(raw.trim());
+        } catch (RuntimeException ignored) {
+            return 0;
+        } finally {
+            try { retriever.release(); } catch (Throwable ignored) {}
+        }
+    }
+
+    static boolean isQuarterTurn(int rotation) {
+        int norm = ((rotation % 360) + 360) % 360;
+        return norm == 90 || norm == 270;
+    }
+
     private final class Decoder {
         final float[] matrix = new float[16];
         final Runnable timeout, sample;
@@ -395,6 +415,7 @@ public final class WallpaperVideo {
         void openPlayer(Surface target, ParcelFileDescriptor descriptor, int position) {
             if (closed) return;
             try {
+                final boolean rotated90 = isQuarterTurn(readRotation(descriptor));
                 MediaPlayer next = new MediaPlayer();
                 player = next;
                 next.setSurface(target);
@@ -403,9 +424,10 @@ public final class WallpaperVideo {
                 next.setScreenOnWhilePlaying(false);
                 next.setOnVideoSizeChangedListener((mp, w, h) -> {
                     if (closed || player != mp || w < 1 || h < 1) return;
+                    final int dw = rotated90 ? h : w, dh = rotated90 ? w : h;
                     handler.post(() -> {
                         if (closed) return;
-                        width = w; height = h;
+                        width = dw; height = dh;
                         if (hasFrame) handler.removeCallbacks(timeout);
                         invalidate.run();
                     });
@@ -413,12 +435,13 @@ public final class WallpaperVideo {
                 next.setOnPreparedListener(mp -> {
                     if (closed || player != mp) return;
                     try {
-                        int w = mp.getVideoWidth(), h = mp.getVideoHeight(), length = mp.getDuration();
+                        int rw = mp.getVideoWidth(), rh = mp.getVideoHeight(), length = mp.getDuration();
+                        final int dw = rotated90 ? rh : rw, dh = rotated90 ? rw : rh;
                         handler.post(() -> {
                             if (closed) return;
                             prepared = true;
                             duration = length;
-                            if (w > 0 && h > 0) { width = w; height = h; }
+                            if (dw > 0 && dh > 0) { width = dw; height = dh; }
                             invalidate.run();
                         });
                         mp.setVolume(0f, 0f);

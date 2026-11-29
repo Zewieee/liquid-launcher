@@ -29,6 +29,21 @@ final class LyricCandidates implements AutoCloseable {
         String key() { return provider + ":" + (id > 0 ? Long.toString(id) : extId); }
     }
 
+    private static final ThreadPoolExecutor SEARCH_IO = new ThreadPoolExecutor(
+        3, 3, 20L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+        task -> {
+            Thread t = new Thread(task, "lyrics-cand-io");
+            t.setPriority(Thread.MIN_PRIORITY);
+            t.setDaemon(true);
+            return t;
+        });
+    static { SEARCH_IO.allowCoreThreadTimeOut(true); }
+
+    private static final class ProviderBatch {
+        final List<Candidate> items = new ArrayList<>();
+        boolean success, error;
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
         Thread t = new Thread(task, "lyrics-search");
@@ -48,52 +63,92 @@ final class LyricCandidates implements AutoCloseable {
         this.duration = duration;
     }
 
+    static boolean searchIoAllowsCoreTimeout() { return SEARCH_IO.allowsCoreThreadTimeOut(); }
+
     void search(java.util.function.BiConsumer<List<Candidate>, Boolean> done) {
         final long token = ++generation;
         worker.execute(() -> {
             LinkedHashMap<String, Candidate> found = new LinkedHashMap<>();
             boolean anySuccess = false;
             boolean anyError = false;
-            long deadline = SystemClock.elapsedRealtime() + 9000L;
-            String cleanTitle = searchQueryTitle(title, artist);
-            String cleanArtist = LyricMatch.primaryArtist(artist);
+            final long deadline = SystemClock.elapsedRealtime() + 7000L;
+            final String cleanTitle = searchQueryTitle(title, artist);
+            final String cleanArtist = LyricMatch.primaryArtist(artist);
 
-            // 1. LRCLIB (exact artist, then broad title if still sparse)
-            for (int broad = 0; broad < 2 && !closed && token == generation && found.size() < 8; broad++) try {
-                if (broad > 0) Thread.sleep(160L);
-                if (closed || token != generation) break;
-                JSONObject response = null;
-                try {
-                    response = reader.searchRecords(searchUrl(title, artist, broad != 0, true), Math.min(deadline, SystemClock.elapsedRealtime() + 3000L));
-                } catch (java.io.InterruptedIOException cancelled) { throw cancelled; }
-                catch (Exception v2Unavailable) { anyError = true; }
-                if (response == null && !closed && token == generation && SystemClock.elapsedRealtime() < deadline - 400L) {
-                    response = reader.searchRecords(searchUrl(title, artist, broad != 0, false), Math.min(deadline, SystemClock.elapsedRealtime() + 3000L));
-                }
-                if (response != null) anySuccess = true;
-                for (Candidate item : parse(response, title, artist, duration)) found.putIfAbsent(item.key(), item);
-            } catch (InterruptedException | java.io.InterruptedIOException cancelled) { anyError = true; break; }
-            catch (Exception unavailable) { anyError = true; }
+            // Fan out LRCLIB, LrcRed, and KuGou in parallel so a slow provider never starves the others.
+            Future<ProviderBatch> fLrc = SEARCH_IO.submit(() -> {
+                ProviderBatch batch = new ProviderBatch();
+                for (int broad = 0; broad < 2 && !closed && token == generation && batch.items.size() < 8; broad++) try {
+                    if (broad > 0) Thread.sleep(120L);
+                    if (closed || token != generation) break;
+                    JSONObject response = null;
+                    try {
+                        response = reader.searchRecords(searchUrl(title, artist, broad != 0, true), Math.min(deadline, SystemClock.elapsedRealtime() + 2800L));
+                    } catch (java.io.InterruptedIOException cancelled) { throw cancelled; }
+                    catch (Exception v2Unavailable) { batch.error = true; }
+                    if (response == null && !closed && token == generation && SystemClock.elapsedRealtime() < deadline - 400L) {
+                        response = reader.searchRecords(searchUrl(title, artist, broad != 0, false), Math.min(deadline, SystemClock.elapsedRealtime() + 2800L));
+                    }
+                    if (response != null) {
+                        batch.success = true;
+                        batch.items.addAll(parse(response, title, artist, duration));
+                    }
+                } catch (InterruptedException | java.io.InterruptedIOException cancelled) { batch.error = true; break; }
+                catch (Exception unavailable) { batch.error = true; }
+                return batch;
+            });
 
-            // 2. LrcRed (Apple TTML word-timed catalogue)
-            if (!closed && token == generation && SystemClock.elapsedRealtime() < deadline - 800L) try {
-                JSONObject red = reader.searchRecords(ExtraLyricSources.lrcRedSearchUrl(cleanTitle, cleanArtist), Math.min(deadline, SystemClock.elapsedRealtime() + 2600L));
-                if (red != null) {
-                    anySuccess = true;
-                    for (Candidate item : parseLrcRed(red, title, artist, duration)) found.putIfAbsent(item.key(), item);
-                }
-            } catch (InterruptedException | java.io.InterruptedIOException cancelled) { anyError = true; }
-            catch (Exception unavailable) { anyError = true; }
+            Future<ProviderBatch> fRed = SEARCH_IO.submit(() -> {
+                ProviderBatch batch = new ProviderBatch();
+                if (!closed && token == generation && SystemClock.elapsedRealtime() < deadline - 400L) try {
+                    JSONObject red = reader.searchRecords(ExtraLyricSources.lrcRedSearchUrl(cleanTitle, cleanArtist), Math.min(deadline, SystemClock.elapsedRealtime() + 3000L));
+                    if (red != null) {
+                        batch.success = true;
+                        batch.items.addAll(parseLrcRed(red, title, artist, duration));
+                    }
+                } catch (InterruptedException | java.io.InterruptedIOException cancelled) { batch.error = true; }
+                catch (Exception unavailable) { batch.error = true; }
+                return batch;
+            });
 
-            // 3. KuGou Direct (strong CJK / J-pop / doujin coverage)
-            if (!closed && token == generation && SystemClock.elapsedRealtime() < deadline - 800L) try {
-                JSONObject kg = reader.searchRecords(ExtraLyricSources.kugouSearchUrl(cleanTitle, cleanArtist, duration), Math.min(deadline, SystemClock.elapsedRealtime() + 2600L));
-                if (kg != null) {
-                    anySuccess = true;
-                    for (Candidate item : parseKugou(kg, title, artist, duration)) found.putIfAbsent(item.key(), item);
+            Future<ProviderBatch> fKg = SEARCH_IO.submit(() -> {
+                ProviderBatch batch = new ProviderBatch();
+                if (!closed && token == generation && SystemClock.elapsedRealtime() < deadline - 400L) try {
+                    JSONObject kg = reader.searchRecords(ExtraLyricSources.kugouSearchUrl(cleanTitle, cleanArtist, duration), Math.min(deadline, SystemClock.elapsedRealtime() + 3000L));
+                    if (kg != null) {
+                        batch.success = true;
+                        batch.items.addAll(parseKugou(kg, title, artist, duration));
+                    }
+                } catch (InterruptedException | java.io.InterruptedIOException cancelled) { batch.error = true; }
+                catch (Exception unavailable) { batch.error = true; }
+                return batch;
+            });
+
+            @SuppressWarnings("unchecked")
+            Future<ProviderBatch>[] futures = new Future[]{fLrc, fRed, fKg};
+            try {
+                for (Future<ProviderBatch> future : futures) {
+                    long rem = deadline - SystemClock.elapsedRealtime();
+                    if (closed || token != generation) break;
+                    try {
+                        ProviderBatch batch = future.get(Math.max(1L, rem), TimeUnit.MILLISECONDS);
+                        if (batch != null) {
+                            if (batch.success) anySuccess = true;
+                            if (batch.error) anyError = true;
+                            for (Candidate item : batch.items) found.putIfAbsent(item.key(), item);
+                        }
+                    } catch (TimeoutException | ExecutionException | CancellationException failedFuture) {
+                        anyError = true;
+                        future.cancel(true);
+                    } catch (InterruptedException interrupted) {
+                        anyError = true;
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
                 }
-            } catch (InterruptedException | java.io.InterruptedIOException cancelled) { anyError = true; }
-            catch (Exception unavailable) { anyError = true; }
+            } finally {
+                for (Future<ProviderBatch> future : futures) future.cancel(true);
+            }
 
             if (closed || token != generation) return;
             List<Candidate> result = rank(found.values(), duration);

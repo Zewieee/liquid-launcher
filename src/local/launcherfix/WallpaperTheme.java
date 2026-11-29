@@ -67,7 +67,7 @@ public final class WallpaperTheme {
    return result;
   }catch(RuntimeException ignored){return DEFAULT_TONE;}
  }
- public static Tone current(ControlCenter c){Bitmap bitmap=null;if(c!=null&&c.activity instanceof MainActivity){WallpaperPlayer player=((MainActivity)c.activity).wallpaperPlayer;if(player!=null)bitmap=player.current;}if(bitmap==null&&c!=null)bitmap=c.shot;return sample(bitmap);}
+ public static Tone current(ControlCenter c){Bitmap bitmap=null;if(c!=null&&c.activity instanceof MainActivity){MainActivity main=(MainActivity)c.activity;bitmap=LiveWallpaper.preview(main);if(bitmap==null){WallpaperPlayer player=main.wallpaperPlayer;if(player!=null)bitmap=player.current;}}if(bitmap==null&&c!=null)bitmap=c.shot;return sample(bitmap);}
  public static GradientDrawable glass(float density,Tone tone){GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{tone.top,tone.middle,tone.bottom});bg.setCornerRadius(20*density);return bg;}
  static GradientDrawable surface(float d,int color){GradientDrawable bg=new GradientDrawable();bg.setColor(color);bg.setCornerRadius(12*d);return bg;}
  // One light material for idle cards and image veils; only the content beneath differs.

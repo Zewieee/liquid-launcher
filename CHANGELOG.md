@@ -2,6 +2,21 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.150] - 2026-11-29
+
+### Liquid Glass Retirement, Parallel Pipelines & Live-Wallpaper Adaptation
+- **Liquid Glass Retirement (`SingleMode`, `FastPixelOps`, `RustPixels`, `native/src/pixels.rs`, `native/src/pixels_jni.c`, `native/build.ps1`):**
+  - Retired the refractive Liquid Glass lens path while preserving frosted Clear Glass across Dock, Clock, and App Tiles; bumped `SingleMode` to migration `v2` migrating legacy style `0 -> 1` while keeping explicit `2` (`No band` / `Transparent`) intact.
+  - Removed `lens_kernel`, `LensKernel`, `s_lens_out`, `lp_lens`, `Java_local_launcherfix_RustPixels_lensNative`, `RustPixels.lens`, and `FastPixelOps.lensJava`/`sampleChannelFast`, keeping zero-allocation ABI no-op stubs on `FastPixelOps.renderLens`/`fillGeometry` (`libliquid_blur.so` `-4,680 B` arm64 / `-4,272 B` armv7, `0 MB` `Shamsi` lens allocations).
+- **Parallel Thumbnail & Lyric Pipelines (`WallpaperThumbLoader`, `LyricCandidates`):**
+  - Upgraded `WallpaperThumbLoader` from serialized single-job decoding to bounded parallel workers (`MAX_IN_FLIGHT = 2..3`) with stat-keyed fast cache invalidation (`path|lastModified|length`).
+  - Added an auto-expiring 3-thread `SEARCH_IO` pool in `LyricCandidates` to fan out `LRCLIB`, `LrcRed`, and `KuGou` manual candidate searches concurrently under a 7s deadline.
+- **Live-Wallpaper Theme Sync, MP4 Rotation & UI Responsiveness (`WallpaperTheme`, `WallpaperIcons`, `LiveWallpaper`, `WallpaperVideo`, `ReferenceControlPanel`, `ControlPanelHelper`, `FolderUi`):**
+  - Prioritized `LiveWallpaper.preview()` over static `player.current` and triggered immediate theme/icon refresh after live video wallpaper completion.
+  - Added `MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION` handling in `WallpaperVideo` (`readRotation`/`isQuarterTurn`) to swap display aspect dimensions on 90°/270° rotated MP4s.
+  - Queried `AudioManager.getStreamMaxVolume(STREAM_MUSIC)` dynamically in `ReferenceControlPanel.Ring`, eliminated nested `.withLayer()` allocations + added reduced-motion gating in `ControlPanelHelper`, and offloaded `FolderStore` writes off the UI thread onto `FolderUi.WORK`.
+- **CI & Verification:** Upgraded GitHub Actions workflows to Node 24-compatible `actions/checkout@v5` and `actions/setup-java@v5`; added `Fix150Check` (`25` cases) — **32/32** default ART suites (**6,976** assertions) passing.
+
 ## [3.3-fix.149] - 2026-11-29
 
 ### Codebase-Wide Audit, Concurrency/Resource Hardening & Dead-Code Cleanup

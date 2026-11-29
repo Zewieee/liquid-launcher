@@ -399,39 +399,96 @@ public final class FolderUi {
             else if(list!=null&&!rows.isEmpty()){list.requestFocus();list.setSelection(0);}
             else if(bottomFocus!=null)bottomFocus.requestFocus();
         }
+        boolean saving;
         void saveTitle() {
-            String name=input.getText().toString().trim();
+            if(saving)return;
+            final String name=input.getText().toString().trim();
             if(name.isEmpty()){error(t("Hãy nhập tên thư mục","Enter a folder name"));return;}
-            try {
-                if(rename)FolderStore.rename(owner,folderId,name);
-                else {
-                    FolderStore.Folder created=FolderStore.create(owner,name,
-                        seedPackage==null?Collections.emptyList():Collections.singletonList(seedPackage),seedComponent);
-                    folderId=created.id;
-                }
-                changed();hideKeyboard();history.clear();page=VIEW;render();focusInitial();
-            } catch(IOException|IllegalArgumentException failure){error(t("Không lưu được thư mục","Could not save folder"));}
+            final boolean isRename=rename;
+            final String targetId=folderId,pkg=seedPackage,comp=seedComponent;
+            saving=true;
+            WORK.execute(() -> {
+                String nextId=targetId;
+                FolderStore.Snapshot nextSnap=null;
+                Throwable err=null;
+                try {
+                    if(isRename)FolderStore.rename(owner,targetId,name);
+                    else {
+                        FolderStore.Folder created=FolderStore.create(owner,name,
+                            pkg==null?Collections.emptyList():Collections.singletonList(pkg),comp);
+                        nextId=created.id;
+                    }
+                    nextSnap=FolderStore.read(owner);
+                } catch(IOException|IllegalArgumentException failure){err=failure;}
+                final String finalId=nextId;final FolderStore.Snapshot finalSnap=nextSnap;final Throwable finalErr=err;
+                panel.post(() -> {
+                    saving=false;
+                    if(closed)return;
+                    if(finalErr!=null){error(t("Không lưu được thư mục","Could not save folder"));return;}
+                    folderId=finalId;
+                    changed(finalSnap);hideKeyboard();history.clear();page=VIEW;render();focusInitial();
+                });
+            });
         }
         void moveSeed(String id) {
-            try {
-                LinkedHashSet<String> members=new LinkedHashSet<>(snapshot.find(id).packages);members.add(seedPackage);
-                FolderStore.updateMembers(owner,id,members);folderId=id;changed();history.clear();page=VIEW;render();focusInitial();
-            } catch(IOException|IllegalArgumentException failure){error(t("Không chuyển được ứng dụng","Could not move app"));}
+            if(saving)return;
+            FolderStore.Folder target=snapshot.find(id);
+            if(target==null)return;
+            final LinkedHashSet<String> members=new LinkedHashSet<>(target.packages);members.add(seedPackage);
+            saving=true;
+            WORK.execute(() -> {
+                FolderStore.Snapshot nextSnap=null;Throwable err=null;
+                try {FolderStore.updateMembers(owner,id,members);nextSnap=FolderStore.read(owner);}
+                catch(IOException|IllegalArgumentException failure){err=failure;}
+                final FolderStore.Snapshot finalSnap=nextSnap;final Throwable finalErr=err;
+                panel.post(() -> {
+                    saving=false;
+                    if(closed)return;
+                    if(finalErr!=null){error(t("Không chuyển được ứng dụng","Could not move app"));return;}
+                    folderId=id;changed(finalSnap);history.clear();page=VIEW;render();focusInitial();
+                });
+            });
         }
         void saveMembers() {
-            if(!loaded||loadFailed)return;
-            try {FolderStore.updateMembers(owner,folderId,draft);changed();history.clear();page=VIEW;render();focusInitial();}
-            catch(IOException|IllegalArgumentException failure){error(t("Không lưu được lựa chọn","Could not save selection"));}
+            if(!loaded||loadFailed||saving)return;
+            final String targetId=folderId;
+            final LinkedHashSet<String> copy=new LinkedHashSet<>(draft);
+            saving=true;
+            WORK.execute(() -> {
+                FolderStore.Snapshot nextSnap=null;Throwable err=null;
+                try {FolderStore.updateMembers(owner,targetId,copy);nextSnap=FolderStore.read(owner);}
+                catch(IOException|IllegalArgumentException failure){err=failure;}
+                final FolderStore.Snapshot finalSnap=nextSnap;final Throwable finalErr=err;
+                panel.post(() -> {
+                    saving=false;
+                    if(closed)return;
+                    if(finalErr!=null){error(t("Không lưu được lựa chọn","Could not save selection"));return;}
+                    changed(finalSnap);history.clear();page=VIEW;render();focusInitial();
+                });
+            });
         }
-        void changed() throws IOException {
-            snapshot=FolderStore.read(owner);returnKey=FolderStore.componentKey(owner,folderId);
+        void changed(FolderStore.Snapshot updated) {
+            if(updated!=null)snapshot=updated;
+            returnKey=FolderStore.componentKey(owner,folderId);
             MainActivity.lastFocusedKey=returnKey;owner.reloadApps(false,true,false);
         }
         void deleteFolder() {
-            try {
-                FolderStore.delete(owner,folderId);returnKey=null;MainActivity.lastFocusedKey=null;
-                owner.reloadApps(false,true,false);PopupOptimizer.dismissAnimated(dialog,false);
-            } catch(IOException failure){error(t("Không xóa được thư mục","Could not delete folder"));}
+            if(saving)return;
+            final String targetId=folderId;
+            saving=true;
+            WORK.execute(() -> {
+                Throwable err=null;
+                try {FolderStore.delete(owner,targetId);}
+                catch(IOException failure){err=failure;}
+                final Throwable finalErr=err;
+                panel.post(() -> {
+                    saving=false;
+                    if(closed)return;
+                    if(finalErr!=null){error(t("Không xóa được thư mục","Could not delete folder"));return;}
+                    returnKey=null;MainActivity.lastFocusedKey=null;
+                    owner.reloadApps(false,true,false);PopupOptimizer.dismissAnimated(dialog,false);
+                });
+            });
         }
         void error(String value) { if(status!=null)status.setText(value); }
         InputMethodManager keyboard() { return (InputMethodManager)owner.getSystemService(Context.INPUT_METHOD_SERVICE); }

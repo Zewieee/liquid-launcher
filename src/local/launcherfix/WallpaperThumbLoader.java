@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.*;
 public final class WallpaperThumbLoader {
     private static final String TAG="TvHome.WallThumb",DISK_CACHE_DIR="wall_thumbs";
     private static final int WORKERS=Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()));
+    static final int MAX_IN_FLIGHT=Math.max(2,Math.min(3,WORKERS));
     private static final long DISK_LIMIT=32L*1024*1024;
     private static final Object LOCK=new Object();
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
@@ -32,9 +33,10 @@ public final class WallpaperThumbLoader {
     private static final AtomicLong nextDiskTrim=new AtomicLong();
     private static final AtomicInteger diskWrites=new AtomicInteger();
     private static final ConcurrentHashMap<String,String> sFastKeyCache=new ConcurrentHashMap<>();
+    static String fastCacheId(File file){return file.getPath()+"|"+file.lastModified()+"|"+file.length();}
     private static final ThreadPoolExecutor sExecutor=new ThreadPoolExecutor(WORKERS,WORKERS,30,TimeUnit.SECONDS,
         new LinkedBlockingQueue<Runnable>(),new ThreadFactory(){private final AtomicInteger count=new AtomicInteger();
-            public Thread newThread(Runnable task){return new Thread(()->{Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);task.run();},"WallThumb-"+count.incrementAndGet());}});
+            public Thread newThread(Runnable task){Thread t=new Thread(()->{Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);task.run();},"WallThumb-"+count.incrementAndGet());t.setDaemon(true);return t;}});
     static {sExecutor.allowCoreThreadTimeOut(true);}
     public static final class ThumbResult {
         public final Bitmap bitmap;public final int accentColor;
@@ -48,9 +50,11 @@ public final class WallpaperThumbLoader {
         final WeakReference<Activity> activity;final WeakReference<Object> picker;
         final ArrayList<WallpaperPopup.Entry> entries;final int width,height;
         final Set<Integer> loaded=new HashSet<>();
+        final Set<Integer> loading=new HashSet<>();
+        final Set<Runnable> activeTasks=new HashSet<>();
         final String[] variants;
-        int center=-1,cursor,expectedCount;int[] order=new int[0];boolean running;
-        Runnable task;volatile boolean cancelled;
+        int center=-1,cursor,expectedCount,inFlight;int[] order=new int[0];
+        volatile boolean cancelled;
         Session(Activity a,Object p,List<WallpaperPopup.Entry> e){
             activity=new WeakReference<>(a);picker=new WeakReference<>(p);entries=new ArrayList<>(e);
             width=Math.max(1,invokeInt(p,"thumbW",480));height=Math.max(1,invokeInt(p,"thumbH",270));
@@ -60,14 +64,14 @@ public final class WallpaperThumbLoader {
                 WallpaperPopup.Entry entry=entries.get(i);
                 if(entry!=null&&entry.kind==3&&entry.file!=null){
                     valid++;
-                    String cachedKey=sFastKeyCache.get(entry.file.getPath());
+                    String cachedKey=sFastKeyCache.get(fastCacheId(entry.file));
                     if(cachedKey!=null)variants[i]=variant(cachedKey,width,height);
                 }
             }
             expectedCount=valid;
         }
         boolean alive(){Activity a=activity.get();return !cancelled&&a!=null&&!a.isFinishing()&&!a.isDestroyed()&&picker.get()!=null;}
-        void cancel(){cancelled=true;if(task!=null)sExecutor.remove(task);for(int index:loaded)clear(picker.get(),index);loaded.clear();}
+        void cancel(){cancelled=true;for(Runnable t:activeTasks)sExecutor.remove(t);activeTasks.clear();loading.clear();for(int index:loaded)clear(picker.get(),index);loaded.clear();}
     }
     static int[] fullOrder(int center,int count){
         if(count<=0)return new int[0];
@@ -134,18 +138,22 @@ public final class WallpaperThumbLoader {
         loadNext(session);
     }
     private static void loadNext(Session session){
-        if(!session.alive()||session.running)return;
-        while(session.cursor<session.order.length){
+        if(!session.alive())return;
+        while(session.inFlight<MAX_IN_FLIGHT&&session.cursor<session.order.length){
             final int index=session.order[session.cursor++];WallpaperPopup.Entry entry=session.entries.get(index);
-            if(session.loaded.contains(index)||entry==null||entry.kind!=3||entry.file==null)continue;
-            final Context app=session.activity.get().getApplicationContext();
-            session.running=true;
-            session.task=()->{
+            if(session.loaded.contains(index)||session.loading.contains(index)||entry==null||entry.kind!=3||entry.file==null)continue;
+            Activity act=session.activity.get();if(act==null)return;
+            final Context app=act.getApplicationContext();
+            session.inFlight++;
+            session.loading.add(index);
+            final Runnable[] ref=new Runnable[1];
+            ref[0]=()->{
                 ThumbResult result=null;
                 try{
                     if(session.alive()){
                         String key=getCacheKey(entry.file),variant=variant(key,session.width,session.height);
-                        sFastKeyCache.put(entry.file.getPath(),key);
+                        if(sFastKeyCache.size()>=512)sFastKeyCache.clear();
+                        sFastKeyCache.put(fastCacheId(entry.file),key);
                         session.variants[index]=variant;
                         long epoch;
                         synchronized(LOCK){epoch=cacheEpoch;result=sMemCache.get(variant);}
@@ -154,12 +162,17 @@ public final class WallpaperThumbLoader {
                     }
                 }catch(RuntimeException|OutOfMemoryError error){Log.w(TAG,"Thumbnail job",error);}
                 final ThumbResult output=result;
-                MAIN.post(()->{session.running=false;session.task=null;if(!session.alive())return;
+                MAIN.post(()->{
+                    session.inFlight=Math.max(0,session.inFlight-1);
+                    session.loading.remove(index);
+                    session.activeTasks.remove(ref[0]);
+                    if(!session.alive())return;
                     if(output!=null&&!session.loaded.contains(index)){deliver(session.picker.get(),index,output);session.loaded.add(index);}
                     loadNext(session);
                 });
             };
-            sExecutor.execute(session.task);return;
+            session.activeTasks.add(ref[0]);
+            sExecutor.execute(ref[0]);
         }
     }
     public static void onPopupClosed(Object popup){
@@ -263,7 +276,7 @@ public final class WallpaperThumbLoader {
                 synchronized(LOCK){if(!cacheWrites||cacheEpoch!=epoch)return;}
                 String key=getCacheKey(file),variant=variant(key,480,270);
                 if(sFastKeyCache.size()>=512)sFastKeyCache.clear();
-                sFastKeyCache.put(file.getPath(),key);
+                sFastKeyCache.put(fastCacheId(file),key);
                 File disk=new File(cacheDir,variant+".jpg");
                 if(disk.isFile())continue;
                 ThumbResult result=loadOrDecode(app,file,480,270,cacheDir,key);

@@ -54,9 +54,10 @@ foreach ($target in $targets) {
     foreach ($name in @('probeNative', 'blurNative', 'trimNative')) {
         if (($symbols -join "`n") -notmatch "Java_local_launcherfix_RustBlur_$name") { throw "JNI export missing: $name" }
     }
-    foreach ($name in @('recolourNative', 'lensNative')) {
+    foreach ($name in @('recolourNative')) {
         if (($symbols -join "`n") -notmatch "Java_local_launcherfix_RustPixels_$name") { throw "JNI export missing: $name" }
     }
+    if (($symbols -join "`n") -match 'Java_local_launcherfix_RustPixels_lensNative') { throw 'Retired JNI export still present: lensNative' }
     if (($symbols -join "`n") -notmatch 'Java_local_launcherfix_RustVideo_drawNative') { throw 'Video JNI export missing' }
 
     $dynamic = & $readelf --dynamic $library

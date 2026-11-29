@@ -996,6 +996,11 @@ public final class ControlPanelHelper {
         return sld;
     }
 
+    private static final android.view.animation.DecelerateInterpolator DOCK_FOCUS_EASE =
+        new android.view.animation.DecelerateInterpolator(1.5f);
+    private static final android.view.animation.DecelerateInterpolator DOCK_BLUR_EASE =
+        new android.view.animation.DecelerateInterpolator(1.6f);
+
     static void attachDockFocusMotion(final View v, final float dp, final float focusScale) {
         if (v == null) return;
         v.setOnFocusChangeListener(new View.OnFocusChangeListener() {
@@ -1004,25 +1009,25 @@ public final class ControlPanelHelper {
                 View pill = view.getRootView().findViewWithTag(TAG_CLOCK_PILL);
                 if (pill != null) pill.invalidate();
                 view.animate().cancel();
-                if (hasFocus) {
-                    view.animate()
-                        .scaleX(focusScale)
-                        .scaleY(focusScale)
-                        .translationY(-1.5f * dp)
-                        .translationZ(4.0f * dp)
-                        .setDuration(185L)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f))
-                        .start();
-                } else {
-                    view.animate()
-                        .scaleX(1.0f)
-                        .scaleY(1.0f)
-                        .translationY(0.0f)
-                        .translationZ(0.0f)
-                        .setDuration(130L)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
-                        .start();
+                boolean animate = PopupOptimizer.motionEnabled(view.getContext());
+                float targetScale = hasFocus ? focusScale : 1.0f;
+                float targetTy = hasFocus ? -1.5f * dp : 0.0f;
+                float targetTz = hasFocus ? 4.0f * dp : 0.0f;
+                if (!animate) {
+                    view.setScaleX(targetScale);
+                    view.setScaleY(targetScale);
+                    view.setTranslationY(targetTy);
+                    view.setTranslationZ(targetTz);
+                    return;
                 }
+                view.animate()
+                    .scaleX(targetScale)
+                    .scaleY(targetScale)
+                    .translationY(targetTy)
+                    .translationZ(targetTz)
+                    .setDuration(hasFocus ? 185L : 130L)
+                    .setInterpolator(hasFocus ? DOCK_FOCUS_EASE : DOCK_BLUR_EASE)
+                    .start();
             }
         });
     }
@@ -1926,7 +1931,13 @@ public final class ControlPanelHelper {
             // Remove any leftover transition overlays first
             View oldOverlay = root.findViewWithTag("wallpaper_transition_overlay");
             if (oldOverlay != null) {
+                oldOverlay.animate().cancel();
+                if (oldOverlay instanceof ImageView) ((ImageView) oldOverlay).setImageDrawable(null);
                 root.removeView(oldOverlay);
+            }
+            if (!PopupOptimizer.motionEnabled(root.getContext())) {
+                mainImage.setAlpha(1.0f);
+                return;
             }
 
             final ImageView overlay = new ImageView(root.getContext());
@@ -2045,7 +2056,7 @@ public final class ControlPanelHelper {
                 .withLayer()
                 .start();
 
-            // Inner icon moves less than the card, without a second strong pop.
+            // Inner icon moves less than the card, without a nested hardware layer.
             if (holder.icon != null) {
                 if (holder.icon.getVisibility() == View.VISIBLE) {
                     float iconScale = hasFocus ? ICON_FOCUS_SCALE : 1.0f;
@@ -2057,7 +2068,6 @@ public final class ControlPanelHelper {
                         .translationY(0.0f)
                         .setDuration(iconDuration)
                         .setInterpolator(iconInterp)
-                        .withLayer()
                         .start();
                 } else {
                     holder.icon.setScaleX(1.0f);
@@ -2066,7 +2076,7 @@ public final class ControlPanelHelper {
                 }
             }
 
-            // Keep banner emphasis quieter than the icon.
+            // Keep banner emphasis quieter than the icon, sharing the card layer.
             if (holder.banner != null) {
                 if (holder.banner.getVisibility() == View.VISIBLE) {
                     float bannerScale = hasFocus ? BANNER_FOCUS_SCALE : 1.0f;
@@ -2076,7 +2086,6 @@ public final class ControlPanelHelper {
                         .scaleY(bannerScale)
                         .setDuration(bannerDuration)
                         .setInterpolator(APP_FOCUS_EASE)
-                        .withLayer()
                         .start();
                 } else {
                     holder.banner.setScaleX(1.0f);

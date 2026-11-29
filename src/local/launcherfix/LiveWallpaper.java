@@ -9,6 +9,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import com.gathin.tvhome.ControlCenter;
 import com.gathin.tvhome.MainActivity;
 import com.gathin.tvhome.PaperTransition;
 import com.gathin.tvhome.WallpaperPlayer;
@@ -314,6 +315,12 @@ public final class LiveWallpaper {
                 output.setOpaque(true);
                 activity.wallpaperPlayer.transitioning = false;
                 changed(activity);
+                output.post(() -> {
+                    if (closed || host != this || !video) return;
+                    WallpaperIcons.refreshFromHome(activity);
+                    ControlCenter center = ControlPanelHelper.getActiveCenter();
+                    if (center != null && center.open) WallpaperTheme.applyCurrent(center);
+                });
             } else if (commit != null) {
                 Commit publish = commit;
                 commit = null;
