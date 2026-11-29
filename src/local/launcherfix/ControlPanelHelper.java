@@ -2,19 +2,23 @@ package local.launcherfix;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.Dialog;
 import android.content.Context;
-import android.content.SharedPreferences;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.media.AudioManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
@@ -24,6 +28,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextClock;
@@ -33,28 +38,14 @@ import com.gathin.tvhome.AppAdapter;
 import com.gathin.tvhome.ClearGlass;
 import com.gathin.tvhome.ControlCenter;
 import com.gathin.tvhome.LiquidGlassRoot;
-import com.gathin.tvhome.LiquidTune;
+import com.gathin.tvhome.LiquidPillDrawable;
 import com.gathin.tvhome.MainActivity;
 import com.gathin.tvhome.SettingsPopup;
 import com.gathin.tvhome.WallpaperPlayer;
-import android.app.Dialog;
-import android.content.DialogInterface;
-import java.lang.ref.WeakReference;
-import java.util.Locale;
-import android.content.Intent;
-import android.graphics.Color;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.StateListDrawable;
-import android.widget.FrameLayout;
-import com.gathin.tvhome.LiquidPillDrawable;
-import com.gathin.tvhome.Shamsi;
 import com.gathin.tvhome.WallpaperPopup;
-import com.gathin.tvhome.WallpaperPage;
-import java.io.File;
-import java.util.List;
-import java.util.Random;
-import android.os.Build;
-import android.os.SystemClock;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 /** Native Control Panel hooks, dock and app focus behavior. */
@@ -62,7 +53,6 @@ public final class ControlPanelHelper {
     public static final String TAG_PANEL_V2 = "cc_bento_v2";
     public static final String TAG_RAM_STATE = "cc_ram_state";
     public static final String TAG_NET_SUB = "cc_net_sub";
-    public static final String TAG_CLEAN_RAM = "cc_clean_ram";
     public static final String TAG_DOCK_CARD = "cc_dock_card";
     public static final String TAG_HOME_SETTINGS = "cc_home_settings";
     public static final String TAG_TV_SETTINGS = "cc_tv_settings";
@@ -78,12 +68,14 @@ public final class ControlPanelHelper {
     private static final int[] PICTURE_CYCLE = {7, 9, 3, 10, 2};
     private static final int[] BACKLIGHT_PRESETS = {25, 50, 75, 100};
 
+    static final Object SHOT_LOCK = new Object();
     private static WeakReference<ControlCenter> activeCenter = new WeakReference<>(null);
-    public static volatile ControlCenter activeCenterInstance = null;
     public static volatile WeakReference<View> lastClockPill = new WeakReference<>(null);
     private static WeakReference<SettingsPopup> activeSettingsPopup = new WeakReference<>(null);
     private static final java.util.WeakHashMap<ControlCenter,Boolean> revealed = new java.util.WeakHashMap<>();
     private static final java.util.WeakHashMap<ControlCenter,CachedPanel> sCachedPanels = new java.util.WeakHashMap<>();
+    private static WeakReference<View> sClockPillDecor = new WeakReference<>(null);
+    private static final ArrayList<Runnable> sClockPillTasks = new ArrayList<>();
     private static volatile android.os.Handler sMainHandler;
     private static android.os.Handler mainHandler() {
         android.os.Handler h = sMainHandler;
@@ -117,6 +109,8 @@ public final class ControlPanelHelper {
     }
     private static final java.util.concurrent.atomic.AtomicBoolean sTelemetryBusy =
         new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile boolean sTelemetryDirty = false;
+    private static volatile WeakReference<ControlCenter> sTelemetryTarget = new WeakReference<>(null);
     private static volatile TelemetrySnapshot sTelemetry = new TelemetrySnapshot();
 
     private static final class TelemetrySnapshot {
@@ -129,7 +123,6 @@ public final class ControlPanelHelper {
         int maxVolume = 15;
         boolean muted;
         long availRamMb = -1L;
-        int ramPctFree = 0;
     }
 
     private static final class CachedPanel {
@@ -218,10 +211,6 @@ public final class ControlPanelHelper {
         return activeCenter != null ? activeCenter.get() : null;
     }
 
-    public static SettingsPopup getActiveSettingsPopup() {
-        return activeSettingsPopup.get();
-    }
-
     private static int px(float dp, float value) {
         return Math.round(value * dp);
     }
@@ -234,19 +223,6 @@ public final class ControlPanelHelper {
         if (tc == null) return;
         tc.setFormat24Hour("HH:mm:ss");
         tc.setFormat12Hour("h:mm:ss");
-    }
-
-    private static TextView makeText(Context ctx, float dp, String str, float sp, int color, Typeface tf) {
-        TextView tv = new TextView(ctx);
-        tv.setText(str);
-        tv.setTextSize(2, sp);
-        tv.setTextColor(color);
-        tv.setTypeface(tf != null ? tf : Typeface.DEFAULT);
-        tv.setSingleLine(true);
-        tv.setEllipsize(TextUtils.TruncateAt.END);
-        tv.setIncludeFontPadding(false);
-        ClearGlass.shadow(tv, dp);
-        return tv;
     }
 
     public static void onBuild(ControlCenter center) {
@@ -269,11 +245,16 @@ public final class ControlPanelHelper {
         DisplayMetrics dm = center.activity.getResources().getDisplayMetrics();
         int targetW = PopupOptimizer.captureWidth();
         int targetH = PopupOptimizer.captureHeight(dm.widthPixels, dm.heightPixels);
-        if (center.shot != null && !center.shot.isRecycled()) {
-            if (center.shot.getWidth() == targetW && center.shot.getHeight() == targetH) return;
-            center.shot.recycle();
+        synchronized (SHOT_LOCK) {
+            if (center.shot != null && !center.shot.isRecycled()) {
+                if (center.shot.getWidth() == targetW && center.shot.getHeight() == targetH) return;
+                if (center.backdrop != null) {
+                    center.backdrop.setImageBitmap(null);
+                }
+                center.shot.recycle();
+            }
+            center.shot = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
         }
-        center.shot = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
     }
 
     public static void releaseShot(ControlCenter center) {
@@ -288,19 +269,24 @@ public final class ControlPanelHelper {
         if (center.backdrop != null) {
             center.backdrop.setImageBitmap(null);
         }
-        if (center.shot != null) {
-            if (!center.shot.isRecycled()) {
-                center.shot.recycle();
+        synchronized (SHOT_LOCK) {
+            if (center.shot != null) {
+                if (!center.shot.isRecycled()) {
+                    center.shot.recycle();
+                }
+                center.shot = null;
             }
-            center.shot = null;
         }
     }
 
     public static void safeBlurShot(ControlCenter center) {
         if (center == null || !center.open) return;
-        Bitmap shot = center.shot;
-        if (shot == null || shot.isRecycled()) return;
-        PopupOptimizer.blurAndDimInPlace(shot);
+        synchronized (SHOT_LOCK) {
+            if (!center.open) return;
+            Bitmap shot = center.shot;
+            if (shot == null || shot.isRecycled()) return;
+            PopupOptimizer.blurAndDimInPlace(shot);
+        }
     }
 
     public static void trimMemory(int level) {
@@ -341,8 +327,7 @@ public final class ControlPanelHelper {
     public static boolean ownsControlCenterDialog(Dialog dialog) {
         if (dialog == null) return false;
         ControlCenter c = activeCenter == null ? null : activeCenter.get();
-        return (c != null && c.dialog == dialog)
-            || (activeCenterInstance != null && activeCenterInstance.dialog == dialog);
+        return c != null && c.dialog == dialog;
     }
 
     public static void onCloseDialog(ControlCenter center, Dialog dialog) {
@@ -366,6 +351,7 @@ public final class ControlPanelHelper {
             onCloseDialog(center, dialog);
             return;
         }
+        center.open = false;
         if (center.activity != null) {
             CrystalSoundEngine.playClose(center.activity);
         }
@@ -428,7 +414,6 @@ public final class ControlPanelHelper {
     public static void onShow(final ControlCenter center) {
         if (center == null || center.activity == null) return;
         activeCenter = new WeakReference<>(center);
-        activeCenterInstance = center;
         revealed.remove(center);
         if (center.dialog != null) {
             CrystalSoundEngine.attachDialog(center.activity, center.dialog, false);
@@ -515,9 +500,13 @@ public final class ControlPanelHelper {
     public static boolean updateLateBackdrop(ControlCenter center, boolean withShot) {
         if (center == null || !Boolean.TRUE.equals(revealed.get(center)) || center.dialog == null
                 || !center.dialog.isShowing()) return false;
-        Bitmap shot=center.shot;
-        if (withShot && center.backdrop != null && shot != null && !shot.isRecycled()) {
-            ImageView image=center.backdrop;
+        final Bitmap shot;
+        synchronized (SHOT_LOCK) {
+            shot = center.shot;
+            if (!withShot || center.backdrop == null || shot == null || shot.isRecycled()) {
+                return true;
+            }
+            ImageView image = center.backdrop;
             image.setColorFilter(null);
             image.animate().cancel();
             image.setImageBitmap(shot);
@@ -565,28 +554,41 @@ public final class ControlPanelHelper {
 
     private static void requestAsyncTelemetryRefresh(final ControlCenter center) {
         if (center == null || center.activity == null) return;
+        sTelemetryTarget = new WeakReference<>(center);
+        sTelemetryDirty = true;
         if (!sTelemetryBusy.compareAndSet(false, true)) return;
-        final WeakReference<ControlCenter> ref = new WeakReference<>(center);
         final Context appCtx = center.activity.getApplicationContext();
         TELEMETRY_WORKER.execute(() -> {
             try {
-                ControlCenter c = ref.get();
-                if (c == null || c.activity == null || c.activity.isDestroyed() || c.activity.isFinishing()) return;
-                final TelemetrySnapshot next = collectTelemetry(c, appCtx);
-                sTelemetry = next;
-                android.os.Handler mh = mainHandler();
-                if (mh != null) {
-                    mh.post(() -> {
-                        ControlCenter live = ref.get();
-                        if (live != null && live.open && live.panel != null
-                                && live.activity != null && !live.activity.isDestroyed()) {
-                            applyTelemetrySnapshot(live, next);
-                        }
-                    });
+                while (true) {
+                    sTelemetryDirty = false;
+                    ControlCenter c = sTelemetryTarget.get();
+                    if (c == null || c.activity == null || c.activity.isDestroyed() || c.activity.isFinishing()) {
+                        if (!sTelemetryDirty) break;
+                        continue;
+                    }
+                    final TelemetrySnapshot next = collectTelemetry(c, appCtx);
+                    sTelemetry = next;
+                    final WeakReference<ControlCenter> targetRef = new WeakReference<>(c);
+                    android.os.Handler mh = mainHandler();
+                    if (mh != null) {
+                        mh.post(() -> {
+                            ControlCenter live = targetRef.get();
+                            if (live != null && live.open && live.panel != null
+                                    && live.activity != null && !live.activity.isDestroyed()) {
+                                applyTelemetrySnapshot(live, next);
+                            }
+                        });
+                    }
+                    if (!sTelemetryDirty) break;
                 }
             } catch (Throwable ignored) {
             } finally {
                 sTelemetryBusy.set(false);
+                if (sTelemetryDirty) {
+                    ControlCenter retry = sTelemetryTarget.get();
+                    if (retry != null) requestAsyncTelemetryRefresh(retry);
+                }
             }
         });
     }
@@ -609,9 +611,7 @@ public final class ControlPanelHelper {
                 s.muted = am.isStreamMute(AudioManager.STREAM_MUSIC);
             }
         } catch (RuntimeException ignored) {}
-        int[] pct = new int[]{0};
-        s.availRamMb = queryAvailableRamMb(ctx, pct);
-        s.ramPctFree = pct[0];
+        s.availRamMb = queryAvailableRamMb(ctx, null);
         s.valid = true;
         return s;
     }
@@ -628,6 +628,34 @@ public final class ControlPanelHelper {
 
     private static String spokenLabel(String title, String val) {
         return TextUtils.isEmpty(val) ? title : (title + ", " + val);
+    }
+
+    private static boolean isNumericText(CharSequence cs) {
+        if (cs == null || cs.length() == 0) return false;
+        for (int i = 0; i < cs.length(); i++) {
+            char ch = cs.charAt(i);
+            if (ch < '0' || ch > '9') return false;
+        }
+        return true;
+    }
+
+    private static void normalizeFallbackLabels(ControlCenter center) {
+        boolean vi = center.vi;
+        if (center.pictureValue != null && center.pictureValue.getVisibility() != View.VISIBLE) {
+            center.pictureValue.setText(t(vi, "Chế độ TV", "TV preset"));
+            center.pictureValue.setVisibility(View.VISIBLE);
+        }
+        if (center.backlightValue != null) {
+            if (center.backlightValue.getVisibility() == View.VISIBLE) {
+                CharSequence cur = center.backlightValue.getText();
+                if (isNumericText(cur)) {
+                    center.backlightValue.setText(cur + "%");
+                }
+            } else {
+                center.backlightValue.setText(t(vi, "Mở cài đặt", "Settings"));
+                center.backlightValue.setVisibility(View.VISIBLE);
+            }
+        }
     }
 
     private static void applyTelemetrySnapshot(ControlCenter center, TelemetrySnapshot s) {
@@ -663,29 +691,8 @@ public final class ControlPanelHelper {
             center.volumeSlider.setContentDescription(spokenLabel(t(vi, "Âm lượng", "Volume"), volStr));
         }
 
-        // 5. Labels & RAM subtitle
-        if (center.pictureValue != null && center.pictureValue.getVisibility() != View.VISIBLE) {
-            center.pictureValue.setText(t(vi, "Chế độ TV", "TV preset"));
-            center.pictureValue.setVisibility(View.VISIBLE);
-        }
-        if (center.backlightValue != null) {
-            if (center.backlightValue.getVisibility() == View.VISIBLE) {
-                CharSequence cur = center.backlightValue.getText();
-                if (cur != null && cur.length() > 0 && cur.charAt(cur.length() - 1) != '%') {
-                    center.backlightValue.setText(cur + "%");
-                }
-            } else {
-                center.backlightValue.setText(t(vi, "Mở cài đặt", "Settings"));
-                center.backlightValue.setVisibility(View.VISIBLE);
-            }
-        }
-        View netSub = center.panel.findViewWithTag(TAG_NET_SUB);
-        if (netSub instanceof TextView && netSub != center.networkState && center.networkState != null) {
-            CharSequence netText = center.networkState.getText();
-            if (!TextUtils.isEmpty(netText)) {
-                ((TextView) netSub).setText(netText);
-            }
-        }
+        // 5. Fallback labels & RAM subtitle
+        normalizeFallbackLabels(center);
         applyRamLabel(center, s.availRamMb);
     }
 
@@ -715,37 +722,7 @@ public final class ControlPanelHelper {
 
     public static void onRefreshValues(ControlCenter center) {
         if (center == null || center.panel == null || center.activity == null) return;
-        boolean vi = center.vi;
-
-        // 1. Ensure pictureValue always has a helpful label
-        if (center.pictureValue != null && center.pictureValue.getVisibility() != View.VISIBLE) {
-            center.pictureValue.setText(t(vi, "Chế độ TV", "TV preset"));
-            center.pictureValue.setVisibility(View.VISIBLE);
-        }
-
-        // 2. Ensure backlightValue always has a helpful label
-        if (center.backlightValue != null) {
-            if (center.backlightValue.getVisibility() == View.VISIBLE) {
-                CharSequence cur = center.backlightValue.getText();
-                if (cur != null && cur.length() > 0 && cur.charAt(cur.length() - 1) != '%') {
-                    center.backlightValue.setText(cur + "%");
-                }
-            } else {
-                center.backlightValue.setText(t(vi, "Mở cài đặt", "Settings"));
-                center.backlightValue.setVisibility(View.VISIBLE);
-            }
-        }
-
-        // 3. Sync Network subtitle in Bento card
-        View netSub = center.panel.findViewWithTag(TAG_NET_SUB);
-        if (netSub instanceof TextView && netSub != center.networkState && center.networkState != null) {
-            CharSequence netText = center.networkState.getText();
-            if (!TextUtils.isEmpty(netText)) {
-                ((TextView) netSub).setText(netText);
-            }
-        }
-
-        // 4. Sync Live RAM status in Header.
+        normalizeFallbackLabels(center);
         refreshRamStatus(center);
     }
 
@@ -899,18 +876,23 @@ public final class ControlPanelHelper {
                 act.runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        if (act.isFinishing() || act.isDestroyed()) return;
                         refreshRamStatus(center);
-                        long delta = Math.max(0L, afterMb - beforeMb);
                         boolean vi = center.vi;
                         String msg;
-                        if (delta > 0) {
-                            msg = vi
-                                ? ("Đã dọn bộ nhớ đệm (+" + delta + " MB) • Trống " + afterMb + " MB")
-                                : ("Cleaned cache (+" + delta + " MB) • Free " + afterMb + " MB");
+                        if (afterMb < 0L) {
+                            msg = vi ? "Đã giải phóng bộ nhớ" : "Memory optimized";
                         } else {
-                            msg = vi
-                                ? ("Đã giải phóng bộ nhớ • Trống " + afterMb + " MB (" + pctAfter[0] + "%)")
-                                : ("Memory optimized • Free " + afterMb + " MB (" + pctAfter[0] + "%)");
+                            long delta = (beforeMb >= 0L && afterMb > beforeMb) ? (afterMb - beforeMb) : 0L;
+                            if (delta > 0L) {
+                                msg = vi
+                                    ? ("Đã dọn bộ nhớ đệm (+" + delta + " MB) • Trống " + afterMb + " MB")
+                                    : ("Cleaned cache (+" + delta + " MB) • Free " + afterMb + " MB");
+                            } else {
+                                msg = vi
+                                    ? ("Đã giải phóng bộ nhớ • Trống " + afterMb + " MB (" + pctAfter[0] + "%)")
+                                    : ("Memory optimized • Free " + afterMb + " MB (" + pctAfter[0] + "%)");
+                            }
                         }
                         Toast.makeText(act, msg, Toast.LENGTH_SHORT).show();
                     }
@@ -926,13 +908,11 @@ public final class ControlPanelHelper {
 
     public static final class ExtraGlyph extends Drawable {
         public static final int CLEAN_RAM = 1;
-        public static final int CLOSE = 2;
         public static final int SEARCH = 3;
 
         private final int kind;
         private final int size;
         private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
         private final RectF oval = new RectF();
 
         public ExtraGlyph(int kind, float dp, int sizeDp) {
@@ -963,14 +943,8 @@ public final class ControlPanelHelper {
             canvas.translate(b.exactCenterX() - half, b.exactCenterY() - half);
             canvas.scale(scale, scale);
             this.line.setStrokeWidth(1.85f);
-            this.path.reset();
 
-            if (this.kind == CLOSE) {
-                // 'X' close icon
-                this.line.setStrokeWidth(2.2f);
-                canvas.drawLine(7.0f, 7.0f, 17.0f, 17.0f, this.line);
-                canvas.drawLine(17.0f, 7.0f, 7.0f, 17.0f, this.line);
-            } else if (this.kind == SEARCH) {
+            if (this.kind == SEARCH) {
                 canvas.drawCircle(10.5f, 10.5f, 6.0f, this.line);
                 canvas.drawLine(15.0f, 15.0f, 20.0f, 20.0f, this.line);
             } else {
@@ -1067,16 +1041,6 @@ public final class ControlPanelHelper {
         lp.setMarginStart(px(dp, 3.0f));
         iv.setLayoutParams(lp);
         return iv;
-    }
-
-    private static String getWallpaperSubtitle(Activity act) {
-        try {
-            WallpaperCollectionHelper.Collection col = WallpaperCollectionHelper.getActiveCollection(act);
-            if (col != null) {
-                return col.name + " (" + col.count() + ")";
-            }
-        } catch (Throwable ignored) {}
-        return null;
     }
 
     public static void rotateWallpaper(ControlCenter center) {
@@ -1342,13 +1306,12 @@ public final class ControlPanelHelper {
             }
         }
 
-        btnClock.setOnKeyListener(makeDockNavListener(act, center, null, btnMedia));
-        btnMedia.setOnKeyListener(makeDockNavListener(act, center, btnClock, btnSearch));
-        btnSearch.setOnKeyListener(makeDockNavListener(act, center, btnMedia, btnAudio));
-        btnAudio.setOnKeyListener(makeDockNavListener(act, center, btnSearch, btnPicture));
-        btnPicture.setOnKeyListener(makeDockNavListener(act, center, btnAudio, btnCleanRam));
-        btnCleanRam.setOnKeyListener(makeDockNavListener(act, center, btnPicture, btnWallpaper));
-        btnWallpaper.setOnKeyListener(makeDockNavListener(act, center, btnCleanRam, null));
+        final View[] dockButtons = new View[]{
+            btnClock, btnMedia, btnSearch, btnAudio, btnPicture, btnCleanRam, btnWallpaper
+        };
+        for (int i = 0; i < dockButtons.length; i++) {
+            dockButtons[i].setOnKeyListener(makeDockNavListener(act, center, dockButtons, i));
+        }
 
 // Dock buttons focus listeners
 
@@ -1419,7 +1382,8 @@ public final class ControlPanelHelper {
         return false;
     }
 
-    private static View.OnKeyListener makeDockNavListener(final Activity act, final ControlCenter center, final View left, final View right) {
+    private static View.OnKeyListener makeDockNavListener(
+            final Activity act, final ControlCenter center, final View[] buttons, final int index) {
         return new View.OnKeyListener() {
             @Override
             public boolean onKey(View v, int keyCode, KeyEvent event) {
@@ -1437,14 +1401,18 @@ public final class ControlPanelHelper {
                             }
                         }
                     } else if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                        if (left != null) {
-                            left.requestFocus();
-                            return true;
+                        for (int j = index - 1; j >= 0; j--) {
+                            View target = buttons[j];
+                            if (target != null && target.getVisibility() == View.VISIBLE && target.isFocusable()) {
+                                if (target.requestFocus()) return true;
+                            }
                         }
                     } else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                        if (right != null) {
-                            right.requestFocus();
-                            return true;
+                        for (int j = index + 1; j < buttons.length; j++) {
+                            View target = buttons[j];
+                            if (target != null && target.getVisibility() == View.VISIBLE && target.isFocusable()) {
+                                if (target.requestFocus()) return true;
+                            }
                         }
                     }
                 }
@@ -1453,8 +1421,19 @@ public final class ControlPanelHelper {
         };
     }
 
+    private static void cancelClockPillTasks() {
+        View prevDecor = sClockPillDecor.get();
+        if (prevDecor != null) {
+            for (int i = 0; i < sClockPillTasks.size(); i++) {
+                prevDecor.removeCallbacks(sClockPillTasks.get(i));
+            }
+        }
+        sClockPillTasks.clear();
+        sClockPillDecor.clear();
+    }
+
     public static void ensureClockPillVisible(final Activity act) {
-        if (act == null || act.isFinishing()) return;
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
         try {
             ControlCenter center = activeCenter != null ? activeCenter.get() : null;
             if (center != null && center.activity == act && center.open) return;
@@ -1511,17 +1490,19 @@ public final class ControlPanelHelper {
 
             DockStats.refreshVisibility(act);
 
+            cancelClockPillTasks();
             final View finalPill = pill;
             final View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
             if (decor != null) {
+                sClockPillDecor = new WeakReference<>(decor);
                 int[] delays = new int[]{0, 80, 200, 500};
                 for (int d = 0; d < delays.length; d++) {
                     final int delay = delays[d];
-                    decor.postDelayed(new Runnable() {
+                    Runnable task = new Runnable() {
                         @Override
                         public void run() {
                             try {
-                                if (act.isFinishing() || CrystalSoundEngine.isAmbientActive()) return;
+                                if (act.isFinishing() || act.isDestroyed() || CrystalSoundEngine.isAmbientActive()) return;
                                 ControlCenter current = getActiveCenter();
                                 if (current != null && current.activity == act && current.open) return;
                                 View p = act.getWindow().getDecorView().findViewWithTag(TAG_CLOCK_PILL);
@@ -1536,7 +1517,9 @@ public final class ControlPanelHelper {
                                 }
                             } catch (Throwable ignored) {}
                         }
-                    }, delay);
+                    };
+                    sClockPillTasks.add(task);
+                    decor.postDelayed(task, delay);
                 }
             }
         } catch (Throwable ignored) {}
@@ -1549,26 +1532,40 @@ public final class ControlPanelHelper {
                 DeviceInfoDialog.dismissForActivity(center.activity);
                 CachedPanel cached = sCachedPanels.remove(center);
                 if (cached != null) cached.detach();
+                revealed.remove(center);
+                if (center.backdrop != null) {
+                    center.backdrop.setImageBitmap(null);
+                }
+                Dialog dlg = center.dialog;
+                center.dialog = null;
+                if (dlg != null) {
+                    try {
+                        if (dlg.isShowing()) dlg.dismiss();
+                    } catch (Throwable ignored) {}
+                }
                 if (center.clockPill != null) {
                     center.clockPill.setAlpha(1.0f);
                     center.clockPill.setVisibility(View.VISIBLE);
                 }
-                if (center.shot != null && !center.shot.isRecycled()) {
-                    center.shot.recycle();
-                    center.shot = null;
-                }
-                if (center.backdrop != null) {
-                    center.backdrop.setImageBitmap(null);
+                synchronized (SHOT_LOCK) {
+                    if (center.shot != null) {
+                        if (!center.shot.isRecycled()) {
+                            center.shot.recycle();
+                        }
+                        center.shot = null;
+                    }
                 }
             }
             if (activeCenter != null && activeCenter.get() == center) {
                 activeCenter.clear();
             }
-            activeCenterInstance = null;
         } catch (Throwable ignored) {}
     }
 
     public static void onDestroy(MainActivity activity) {
+        cancelClockPillTasks();
+        CrystalSoundEngine.stopAmbient(activity);
+        FontChoice.dismiss(activity);
         cancelWallpaperImportPicker(activity);
         MiniPlayer.dismiss(activity);
         DockMusicPill.onDestroy(activity);
@@ -1826,6 +1823,7 @@ public final class ControlPanelHelper {
 
     public static void onHomePressed(MainActivity main) {
         if (main == null) return;
+        FontChoice.dismiss(main);
         cancelWallpaperImportPicker(main);
         MiniPlayer.dismiss(main);
         FolderUi.dismiss(main);
@@ -1984,7 +1982,6 @@ public final class ControlPanelHelper {
     private static final float TILE_FOCUS_LIFT_DP = -2.0f;
     private static final float TILE_FOCUS_Z_DP = 6.0f;
     private static final float ICON_FOCUS_SCALE = 1.03f;
-    private static final float ICON_FOCUS_LIFT_DP = 0.0f;
     private static final float BANNER_FOCUS_SCALE = 1.03f;
     private static final android.view.animation.Interpolator APP_FOCUS_EASE =
         new android.view.animation.DecelerateInterpolator(1.5f);
@@ -2052,13 +2049,12 @@ public final class ControlPanelHelper {
             if (holder.icon != null) {
                 if (holder.icon.getVisibility() == View.VISIBLE) {
                     float iconScale = hasFocus ? ICON_FOCUS_SCALE : 1.0f;
-                    float iconY = hasFocus ? (ICON_FOCUS_LIFT_DP * density) : 0.0f;
                     long iconDuration = hasFocus ? 280L : 180L;
                     android.view.animation.Interpolator iconInterp = APP_FOCUS_EASE;
                     holder.icon.animate()
                         .scaleX(iconScale)
                         .scaleY(iconScale)
-                        .translationY(iconY)
+                        .translationY(0.0f)
                         .setDuration(iconDuration)
                         .setInterpolator(iconInterp)
                         .withLayer()
@@ -2146,7 +2142,7 @@ public final class ControlPanelHelper {
                 float iconScale = (focused && anim && iconVis) ? ICON_FOCUS_SCALE : 1.0f;
                 holder.icon.setScaleX(iconScale);
                 holder.icon.setScaleY(iconScale);
-                holder.icon.setTranslationY((focused && anim && iconVis) ? (ICON_FOCUS_LIFT_DP * density) : 0.0f);
+                holder.icon.setTranslationY(0.0f);
             }
             if (holder.banner != null) {
                 boolean bannerVis = holder.banner.getVisibility() == View.VISIBLE;

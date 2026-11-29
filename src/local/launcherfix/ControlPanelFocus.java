@@ -15,8 +15,10 @@ public final class ControlPanelFocus {
 
     public static void restore(ControlCenter center) {
         if (center == null) return;
-        View target=center.returnTo;
+        View target = center.returnTo;
+        center.returnTo = null;
+        if (center.activity == null || center.activity.isFinishing() || center.activity.isDestroyed()) return;
         if (target != null && target.isAttachedToWindow() && target.isShown() && target.requestFocus()) return;
-        if (center.activity instanceof MainActivity) ((MainActivity)center.activity).focusTile(0);
+        if (center.activity instanceof MainActivity) ((MainActivity) center.activity).focusTile(0);
     }
 }

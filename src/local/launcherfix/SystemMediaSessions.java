@@ -28,6 +28,7 @@ import java.util.UUID;
  */
 final class SystemMediaSessions {
     private static final String LISTENER_CLASS = "com.gathin.tvhome.GuardRevival";
+    private static final long ENABLE_RETRY_MS = 500L;
     private static final long UNAVAILABLE_BACKOFF_MS = 60_000L;
     private static final int MAX_SESSIONS = 16;
 
@@ -38,12 +39,17 @@ final class SystemMediaSessions {
     private final Map<MediaSession.Token, String> idsByToken = new HashMap<>();
     private final Map<MediaSession.Token, MediaController> boundControllers = new HashMap<>();
     private final Map<MediaSession.Token, MediaController.Callback> callbacks = new HashMap<>();
+    private final Runnable retryStart = () -> {
+        if (this.wanted && !this.started) startInternal(true);
+    };
 
     private MediaSessionManager manager;
     private MediaSessionManager.OnActiveSessionsChangedListener sessionListener;
     private volatile List<Entry> liveEntries = Collections.emptyList();
-    private boolean started;
+    private volatile boolean started;
+    private boolean wanted;
     private boolean listenerRegistered;
+    private boolean usedEnableRetry;
     private long blockedUntil;
 
     private static final class Entry {
@@ -77,33 +83,51 @@ final class SystemMediaSessions {
      * in enabled_notification_listeners (preserving all existing listeners). Never modifies
      * settings on low-RAM firmware where NotificationManager blocks listeners.
      */
-    private void ensureListenerIfSupported() {
-        if (isLowRamDevice(context)) return;
+    private boolean ensureListenerIfSupported() {
+        if (isLowRamDevice(context)) return false;
         try {
             if (context.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
-                    != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
             String flat = listenerComponent.flattenToString();
             String current = Settings.Secure.getString(context.getContentResolver(), "enabled_notification_listeners");
-            if (current != null && containsComponent(current, flat)) return;
+            if (current != null && containsComponent(current, flat)) return false;
             String next = (current == null || current.trim().isEmpty()) ? flat : (current + ":" + flat);
-            Settings.Secure.putString(context.getContentResolver(), "enabled_notification_listeners", next);
-        } catch (Throwable ignored) {}
+            return Settings.Secure.putString(context.getContentResolver(), "enabled_notification_listeners", next);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     static boolean containsComponent(String list, String target) {
         if (list == null || list.isEmpty() || target == null || target.isEmpty()) return false;
+        String trimmedTarget = target.trim();
+        ComponentName targetCn = ComponentName.unflattenFromString(trimmedTarget);
+        String fullTarget = targetCn != null ? targetCn.flattenToString() : trimmedTarget;
+        String shortTarget = targetCn != null ? targetCn.flattenToShortString() : fullTarget;
         String[] parts = list.split(":");
-        for (String part : parts) {
-            if (target.equals(part.trim())) return true;
+        for (String raw : parts) {
+            String part = raw.trim();
+            if (part.isEmpty()) continue;
+            if (fullTarget.equals(part) || shortTarget.equals(part)) return true;
+            if (targetCn != null) {
+                ComponentName partCn = ComponentName.unflattenFromString(part);
+                if (targetCn.equals(partCn)) return true;
+            }
         }
         return false;
     }
 
     void start() {
         requireMain();
+        wanted = true;
+        startInternal(false);
+    }
+
+    private void startInternal(boolean fromRetry) {
         if (started) return;
         long now = SystemClock.elapsedRealtime();
         if (now < blockedUntil) return;
+        boolean justEnabled = false;
         try {
             if (manager == null) {
                 manager = (MediaSessionManager) context.getSystemService(Context.MEDIA_SESSION_SERVICE);
@@ -112,10 +136,12 @@ final class SystemMediaSessions {
                 blockedUntil = now + UNAVAILABLE_BACKOFF_MS;
                 return;
             }
-            ensureListenerIfSupported();
+            justEnabled = ensureListenerIfSupported();
             List<MediaController> active = manager.getActiveSessions(listenerComponent);
             started = true;
             blockedUntil = 0L;
+            usedEnableRetry = false;
+            main.removeCallbacks(retryStart);
             if (sessionListener == null) {
                 sessionListener = controllers -> {
                     if (!started) return;
@@ -128,9 +154,19 @@ final class SystemMediaSessions {
                 listenerRegistered = true;
             }
             syncControllers(active);
+            if (fromRetry) {
+                changed.run();
+            }
         } catch (SecurityException denied) {
-            blockedUntil = now + UNAVAILABLE_BACKOFF_MS;
             stopInternal();
+            if (justEnabled && !usedEnableRetry) {
+                usedEnableRetry = true;
+                blockedUntil = now + ENABLE_RETRY_MS;
+                main.removeCallbacks(retryStart);
+                main.postDelayed(retryStart, ENABLE_RETRY_MS);
+            } else {
+                blockedUntil = now + UNAVAILABLE_BACKOFF_MS;
+            }
         } catch (Exception unavailable) {
             blockedUntil = now + UNAVAILABLE_BACKOFF_MS;
             stopInternal();
@@ -139,6 +175,8 @@ final class SystemMediaSessions {
 
     void stop() {
         requireMain();
+        wanted = false;
+        main.removeCallbacks(retryStart);
         stopInternal();
     }
 
@@ -161,6 +199,10 @@ final class SystemMediaSessions {
 
     boolean isAvailable() {
         return started;
+    }
+
+    boolean hasLiveEntries() {
+        return started && !liveEntries.isEmpty();
     }
 
     boolean owns(String id) {
@@ -241,16 +283,15 @@ final class SystemMediaSessions {
             try {
                 MediaMetadata m = e.controller.getMetadata();
                 PlaybackState s = e.controller.getPlaybackState();
-                if (m == null && (s == null || s.getState() == PlaybackState.STATE_NONE)) continue;
+                if (m == null) continue;
                 if (s == null) {
                     s = new PlaybackState.Builder().setState(PlaybackState.STATE_NONE, 0L, 0f, 0L).setActions(0L).build();
                 }
-                boolean hasTitle = hasNonEmptyTitle(m);
-                if (!hasTitle && s.getState() == PlaybackState.STATE_NONE) continue;
+                if (!MochyMediaBrowser.validState(s) || !hasNonEmptyTitle(m)) continue;
                 ready.add(e);
                 metas.add(m);
                 states.add(s);
-                hasTitles.add(hasTitle);
+                hasTitles.add(Boolean.TRUE);
             } catch (Exception ignored) {}
         }
         if (ready.isEmpty()) return null;
@@ -273,9 +314,8 @@ final class SystemMediaSessions {
         MediaMetadata chosenMeta = metas.get(chosenIdx);
         PlaybackState chosenState = states.get(chosenIdx);
         try {
-            SpotifyMetadata.Response value = chosenMeta != null
-                ? MochyMediaBrowser.snapshot(chosenMeta, chosenState, chosen.id, knownRevision, maxSide, chosen.packageName, chosen.label)
-                : null;
+            SpotifyMetadata.Response value = MochyMediaBrowser.snapshot(
+                chosenMeta, chosenState, chosen.id, knownRevision, maxSide, chosen.packageName, chosen.label);
             if (value != null) {
                 value.sources = choices;
                 return value;
@@ -295,19 +335,7 @@ final class SystemMediaSessions {
         try {
             PlaybackState state = entry.controller.getPlaybackState();
             if (!MochyMediaBrowser.canControl(entry.id, id, state, key)) return false;
-            MediaController.TransportControls controls = entry.controller.getTransportControls();
-            if (key == 87) controls.skipToNext();
-            else if (key == 88) controls.skipToPrevious();
-            else if (key == 89 || key == 90) {
-                MediaMetadata meta = entry.controller.getMetadata();
-                long duration = meta == null ? 0L : Math.max(0L, meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
-                long target = MediaSources.seekTarget(state.getPosition(), state.getLastPositionUpdateTime(),
-                    state.getPlaybackSpeed(), state.getState(), duration, SystemClock.elapsedRealtime(), key);
-                if (target < 0L) return false;
-                controls.seekTo(target);
-            } else if (state.getState() == PlaybackState.STATE_PLAYING) controls.pause();
-            else controls.play();
-            return true;
+            return MochyMediaBrowser.dispatchControl(entry.controller, state, key);
         } catch (Exception ignored) {
             return false;
         }

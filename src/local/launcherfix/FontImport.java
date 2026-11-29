@@ -32,20 +32,27 @@ public final class FontImport {
     private static final String PREFS="launcher_font",FILE="custom_file",NAME="custom_name";
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static final ThreadPoolExecutor WORKER=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,
-        new LinkedBlockingQueue<Runnable>(),task->new Thread(()->{
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            task.run();
-        },"launcher-font-import"));
+        new LinkedBlockingQueue<Runnable>(),task->{
+            Thread t=new Thread(()->{
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                task.run();
+            },"launcher-font-import");
+            t.setDaemon(true);
+            return t;
+        });
     static { WORKER.allowCoreThreadTimeOut(true); }
     private static boolean picking,importing,loadRequested;
+    private static long pickingSinceMs;
 
     private FontImport(){}
+    public static void onResume(){picking=false;}
     private static boolean vi(){return "vi".equals(Locale.getDefault().getLanguage());}
     private static void message(Context context,String vn,String en){
         Toast.makeText(context,vi()?vn:en,Toast.LENGTH_SHORT).show();
     }
     public static boolean launch(Activity activity){
         if(activity==null||activity.isFinishing()||activity.isDestroyed())return false;
+        if(picking&&android.os.SystemClock.uptimeMillis()-pickingSinceMs>15000L)picking=false;
         if(picking||importing){message(activity,"Đang nhập phông chữ","A font import is already in progress");return false;}
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
             .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -53,6 +60,7 @@ public final class FontImport {
             "application/x-font-ttf","application/x-font-truetype","application/x-font-opentype",
             "application/vnd.ms-opentype","application/font-sfnt","application/octet-stream"});
         picking=true;
+        pickingSinceMs=android.os.SystemClock.uptimeMillis();
         try{activity.startActivityForResult(intent,REQUEST_FONT);return true;}
         catch(ActivityNotFoundException missing){
             try{intent.setAction(Intent.ACTION_GET_CONTENT);activity.startActivityForResult(intent,REQUEST_FONT);return true;}
@@ -119,7 +127,7 @@ public final class FontImport {
             MAIN.post(()->{
                 importing=false;
                 if(problem==null)FontChoice.onCustomReady(app,ready,label,true,epoch);
-                else{Log.w("TvHome.Font","Font import failed",problem);FontChoice.onCustomFailure(true);}
+                else{Log.w("TvHome.Font","Font import failed",problem);FontChoice.onCustomFailure(app,true);}
                 Activity current=owner.get();
                 if(current!=null&&!current.isFinishing()&&!current.isDestroyed()){
                     if(problem==null)message(current,"Đã nhập phông chữ","Font imported");
@@ -151,8 +159,9 @@ public final class FontImport {
             MAIN.post(()->{
                 if(problem==null)FontChoice.onCustomReady(app,ready,label,false,-1);
                 else{
+                    loadRequested=false;
                     Log.w("TvHome.Font","Saved font could not be loaded",problem);
-                    FontChoice.onCustomFailure(false);
+                    FontChoice.onCustomFailure(app,false);
                     message(app,"Không tải được phông chữ đã lưu","Could not load the saved font");
                 }
             });

@@ -37,7 +37,7 @@ unsafe extern "C" fn icon_kernel(input:*const i32, output:*mut i32, len:i32,w:i3
                 if transparent || glass {
                     if found {
                         a=byte(a as f32*weight);
-                        if a==0 {dst[at]=0;}
+                        if a==0 {dst[at]=0;continue;}
                         else if !tinted && !glass && weight>0.0 {
                             let inv_weight=1.0-weight;
                             rr=byte((rr as f32-pr as f32*inv_weight)/weight);
@@ -120,7 +120,7 @@ fn sample_rgb(src:&[i32],sw:usize,sh:usize,x:f32,y:f32)->[i32;3] {
 }
 
 unsafe extern "C" fn lens_kernel(input:*const i32,output:*mut i32,alpha:*const i32,
-        ox:*const f32,oy:*const f32,disp:*const f32,spec:*const f32,
+        ox:*const f32,oy:*const f32,disp:*const f32,
         sw:i32,sh:i32,w:i32,h:i32,x:f32,y:f32,lw:f32,lh:f32,strength:f32,glass:f32)->u8 {
     catch_unwind(|| {
         let n=(w*h) as usize;
@@ -128,11 +128,11 @@ unsafe extern "C" fn lens_kernel(input:*const i32,output:*mut i32,alpha:*const i
         let dst=std::slice::from_raw_parts_mut(output,n);
         let alpha=std::slice::from_raw_parts(alpha,n);
         let ox=std::slice::from_raw_parts(ox,n);let oy=std::slice::from_raw_parts(oy,n);
-        let disp=std::slice::from_raw_parts(disp,n);let spec=std::slice::from_raw_parts(spec,n);
+        let disp=std::slice::from_raw_parts(disp,n);
         if [x,y,lw,lh,strength,glass].iter().any(|v| !v.is_finite() || v.abs()>1e6)
             || lw<=0.0 || lh<=0.0 {return false;}
         let glass=clamp(glass,0.0,1.0);
-        let strength=(0.6*glass+1.0)*strength.max(0.0);let highlight=1.0-glass*0.35;
+        let strength=(0.6*glass+1.0)*strength.max(0.0);
         let dx=lw/w as f32;let dy=lh/h as f32;
         for row in 0..h {
             let py=(row as f32+0.5)*dy+y;
@@ -140,8 +140,8 @@ unsafe extern "C" fn lens_kernel(input:*const i32,output:*mut i32,alpha:*const i
                 let at=(row*w+col) as usize;let a=alpha[at];
                 if !(0..=255).contains(&a) {return false;}
                 if a==0 {dst[at]=0;continue;}
-                let oxv=ox[at];let oyv=oy[at];let dv=disp[at];let spv=spec[at];
-                if !(oxv.abs()<=1e6 && oyv.abs()<=1e6 && dv.abs()<=1e6 && spv.abs()<=1e6) {return false;}
+                let oxv=ox[at];let oyv=oy[at];let dv=disp[at];
+                if !(oxv.abs()<=1e6 && oyv.abs()<=1e6 && dv.abs()<=1e6) {return false;}
                 let px=(col as f32+0.5)*dx+x;let sx=oxv*strength;let sy=oyv*strength;
                 let red=1.0-dv;let blue=dv+1.0;
                 let rx=sx*red+px;let ry=red*sy+py;
@@ -154,10 +154,9 @@ unsafe extern "C" fn lens_kernel(input:*const i32,output:*mut i32,alpha:*const i
                     sample(src,sw as usize,sh as usize,gx,gy,8),
                     sample(src,sw as usize,sh as usize,bx,by,0)
                 ]};
-                let sp=spv*highlight;
-                let r=((r as f32*0.97+7.65+sp) as i32).clamp(0,255);
-                let g=((g as f32*0.97+7.65+sp) as i32).clamp(0,255);
-                let b=((b as f32*0.97+7.65+sp) as i32).clamp(0,255);
+                let r=((r as f32*0.97+7.65) as i32).clamp(0,255);
+                let g=((g as f32*0.97+7.65) as i32).clamp(0,255);
+                let b=((b as f32*0.97+7.65) as i32).clamp(0,255);
                 dst[at]=(a<<24)|(r<<16)|(g<<8)|b;
             }
         }
@@ -166,10 +165,10 @@ unsafe extern "C" fn lens_kernel(input:*const i32,output:*mut i32,alpha:*const i
 }
 
 type IconKernel=unsafe extern "C" fn(*const i32,*mut i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32)->u8;
-type LensKernel=unsafe extern "C" fn(*const i32,*mut i32,*const i32,*const f32,*const f32,*const f32,*const f32,i32,i32,i32,i32,f32,f32,f32,f32,f32,f32)->u8;
+type LensKernel=unsafe extern "C" fn(*const i32,*mut i32,*const i32,*const f32,*const f32,*const f32,i32,i32,i32,i32,f32,f32,f32,f32,f32,f32)->u8;
 extern "C" {
     fn lp_icon(env:*mut c_void,pixels:*mut c_void,w:i32,h:i32,color:i32,transparent:u8,glass:u8,found:u8,r:i32,g:i32,b:i32,kernel:IconKernel)->u8;
-    fn lp_lens(env:*mut c_void,src:*mut c_void,dst:*mut c_void,alpha:*mut c_void,ox:*mut c_void,oy:*mut c_void,disp:*mut c_void,spec:*mut c_void,
+    fn lp_lens(env:*mut c_void,src:*mut c_void,dst:*mut c_void,alpha:*mut c_void,ox:*mut c_void,oy:*mut c_void,disp:*mut c_void,
         sw:i32,sh:i32,w:i32,h:i32,x:f32,y:f32,lw:f32,lh:f32,strength:f32,glass:f32,kernel:LensKernel)->u8;
 }
 #[no_mangle]
@@ -179,7 +178,7 @@ pub unsafe extern "system" fn Java_local_launcherfix_RustPixels_recolourNative(e
 }
 #[no_mangle]
 pub unsafe extern "system" fn Java_local_launcherfix_RustPixels_lensNative(env:*mut c_void,_class:*mut c_void,
-        src:*mut c_void,dst:*mut c_void,alpha:*mut c_void,ox:*mut c_void,oy:*mut c_void,disp:*mut c_void,spec:*mut c_void,
+        src:*mut c_void,dst:*mut c_void,alpha:*mut c_void,ox:*mut c_void,oy:*mut c_void,disp:*mut c_void,
         sw:i32,sh:i32,w:i32,h:i32,x:f32,y:f32,lw:f32,lh:f32,strength:f32,glass:f32)->u8 {
-    lp_lens(env,src,dst,alpha,ox,oy,disp,spec,sw,sh,w,h,x,y,lw,lh,strength,glass,lens_kernel)
+    lp_lens(env,src,dst,alpha,ox,oy,disp,sw,sh,w,h,x,y,lw,lh,strength,glass,lens_kernel)
 }

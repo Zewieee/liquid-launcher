@@ -31,6 +31,11 @@ unsafe extern "C" fn draw(input:*const VideoDraw)->u8 {
         if l[0]<=0 || l[1]<0 || l[9]==0 || l[10]==0 || l[2..9].iter().any(|&v|v< -1)
             || v.iter().any(|v| !v.is_finite() || v.abs()>1e6)
             || !(0.0..=1.0).contains(&v[36]) || !(0.0..=1.0).contains(&v[37]) {return false;}
+        if d.check_error!=0 {
+            for _ in 0..16 {
+                if glGetError()==0 {break;}
+            }
+        }
         glUseProgram(l[0] as u32);
         glDisable(0x0BE2); // GL_BLEND
         glBindBuffer(0x8892,0); // Client vertex array, matching the Java FloatBuffer path.

@@ -27,6 +27,7 @@ import android.widget.PopupWindow;
 import com.gathin.tvhome.MainActivity;
 import java.lang.ref.WeakReference;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Unified lightweight popup motion & backdrop helper (fix.128):
@@ -43,8 +44,25 @@ public final class PopupOptimizer {
     public static final Interpolator EXIT_EASE = new PathInterpolator(0.32f, 0.0f, 0.60f, 1.0f);
 
     private static volatile Handler sMain;
-    private static Handler sWorker;
+    private static volatile Handler sWorker;
+    private static final AtomicInteger sCaptureGen = new AtomicInteger();
     private static final WeakHashMap<Dialog, PopupRecord> RECORDS = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean> CLOSING_VIEWS = new WeakHashMap<>();
+
+    private static void markClosing(View v, boolean closing) {
+        if (v == null) return;
+        synchronized (CLOSING_VIEWS) {
+            if (closing) CLOSING_VIEWS.put(v, Boolean.TRUE);
+            else CLOSING_VIEWS.remove(v);
+        }
+    }
+
+    private static boolean isViewClosing(View v) {
+        if (v == null) return false;
+        synchronized (CLOSING_VIEWS) {
+            return Boolean.TRUE.equals(CLOSING_VIEWS.get(v));
+        }
+    }
 
     private static final class PopupRecord {
         final WeakReference<View> backdropRef;
@@ -78,6 +96,7 @@ public final class PopupOptimizer {
     public static synchronized Handler worker() {
         if (sWorker == null) {
             HandlerThread ht = new HandlerThread("popup-backdrop", Process.THREAD_PRIORITY_BACKGROUND);
+            ht.setDaemon(true);
             ht.start();
             sWorker = new Handler(ht.getLooper());
         }
@@ -119,9 +138,9 @@ public final class PopupOptimizer {
     }
 
     public static int captureHeight(int screenW, int screenH) {
-        int max = Math.max(1, Math.max(screenW, screenH));
-        int min = Math.max(1, Math.min(screenW, screenH));
-        return Math.max(1, Math.round((min * (float) CAPTURE_WIDTH) / max));
+        int w = Math.max(1, screenW);
+        int h = Math.max(1, screenH);
+        return Math.max(1, Math.min(CAPTURE_WIDTH * 3, Math.round((h * (float) CAPTURE_WIDTH) / w)));
     }
 
     public static void blurAndDimInPlace(Bitmap bitmap) {
@@ -147,23 +166,28 @@ public final class PopupOptimizer {
             return;
         }
 
+        final int gen = sCaptureGen.get();
         try {
             PixelCopy.request(window, shot, new PixelCopy.OnPixelCopyFinishedListener() {
                 @Override
                 public void onPixelCopyFinished(int copyResult) {
-                    if (copyResult != PixelCopy.SUCCESS) {
+                    if (copyResult != PixelCopy.SUCCESS || sCaptureGen.get() != gen) {
                         if (!shot.isRecycled()) shot.recycle();
                         return;
                     }
                     blurAndDimInPlace(shot);
                     Handler mh = mainHandler();
-                    if (mh == null) {
+                    if (mh == null || sCaptureGen.get() != gen) {
                         if (!shot.isRecycled()) shot.recycle();
                         return;
                     }
                     mh.post(new Runnable() {
                         @Override
                         public void run() {
+                            if (sCaptureGen.get() != gen) {
+                                if (!shot.isRecycled()) shot.recycle();
+                                return;
+                            }
                             bindBackdropBitmap(target, shot, screenW, screenH, true);
                         }
                     });
@@ -196,7 +220,7 @@ public final class PopupOptimizer {
             return;
         }
         View parent = imageView.getParent() instanceof View ? (View) imageView.getParent() : null;
-        if (parent != null && Boolean.TRUE.equals(parent.getTag())) {
+        if (parent != null && isViewClosing(parent)) {
             bitmap.recycle();
             return;
         }
@@ -288,7 +312,7 @@ public final class PopupOptimizer {
         if (dialogInterface instanceof Dialog) {
             registerDialog((Dialog) dialogInterface, flat, shell, shiftSign, customPanelAnim);
         }
-        flat.setTag(null);
+        markClosing(flat, false);
 
         if (!animate) {
             flat.animate().cancel();
@@ -318,7 +342,7 @@ public final class PopupOptimizer {
         flat.postOnAnimation(new Runnable() {
             @Override
             public void run() {
-                if (!flat.isAttachedToWindow() || Boolean.TRUE.equals(flat.getTag())) return;
+                if (!flat.isAttachedToWindow() || isViewClosing(flat)) return;
                 flat.animate()
                     .alpha(1f)
                     .setDuration(flatDuration)
@@ -353,7 +377,7 @@ public final class PopupOptimizer {
         final View animCard = card;
         final View animBg = animCard != root ? root : null;
         registerDialog(dialog, animBg, animCard, 1f, false);
-        root.setTag(null);
+        markClosing(root, false);
 
         if (!motionEnabled(ctx)) {
             root.setAlpha(1f);
@@ -384,7 +408,7 @@ public final class PopupOptimizer {
                 root.postOnAnimation(new Runnable() {
                     @Override
                     public void run() {
-                        if (!root.isAttachedToWindow() || Boolean.TRUE.equals(root.getTag())) return;
+                        if (!root.isAttachedToWindow() || isViewClosing(root)) return;
                         if (animCard != root) {
                             root.animate()
                                 .alpha(1f)
@@ -480,6 +504,7 @@ public final class PopupOptimizer {
             rec.closing = false;
             View bg = rec.backdropRef.get();
             View pn = rec.panelRef.get();
+            markClosing(bg, false);
             if (bg != null) bg.animate().cancel();
             if (pn != null) pn.animate().cancel();
         }
@@ -521,7 +546,7 @@ public final class PopupOptimizer {
 
         float dp = panel.getResources().getDisplayMetrics().density;
         if (backdrop != null && backdrop != panel) {
-            backdrop.setTag(Boolean.TRUE);
+            markClosing(backdrop, true);
             backdrop.animate().cancel();
             backdrop.animate()
                 .alpha(0f)
@@ -561,8 +586,12 @@ public final class PopupOptimizer {
 
     private static void finishDialogDismiss(Dialog dialog, PopupRecord rec, boolean asCancel) {
         synchronized (RECORDS) {
+            if (RECORDS.get(dialog) != rec) return;
             if (rec != null) rec.closing = false;
             RECORDS.remove(dialog);
+        }
+        if (rec != null) {
+            markClosing(rec.backdropRef.get(), false);
         }
         try {
             if (dialog != null && dialog.isShowing()) {
@@ -700,8 +729,8 @@ public final class PopupOptimizer {
     }
 
     public static void trimMemory(int level) {
-        if (level >= 20 && sWorker != null) {
-            sWorker.removeCallbacksAndMessages(null);
+        if (level >= 20) {
+            sCaptureGen.incrementAndGet();
         }
     }
 }

@@ -19,9 +19,15 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Public player connection used when the shell-owned media bridge is unavailable. */
 final class MochyMediaBrowser {
+    private static final String SPOTIFY_TV_PACKAGE = "com.spotify.tv.android";
+    private static final String SPOTIFY_MUSIC_PACKAGE = "com.spotify.music";
+    private static final Pattern SPOTIFY_TRACK_PATTERN = Pattern.compile(
+        "^(?:spotify:track:|https://open\\.spotify\\.com/track/)([A-Za-z0-9]{22})(?:\\?[^\\s#]*)?$");
     private static final class RevisionSlot {
         final String baseIdentity;
         final WeakReference<Bitmap> artRef;
@@ -214,27 +220,47 @@ final class MochyMediaBrowser {
         try {
             PlaybackState state = entry.controller.getPlaybackState();
             if (current != entry || !canControl(entry.id, id, state, key)) return false;
-            MediaController.TransportControls controls = entry.controller.getTransportControls();
-            if (current != entry) return false;
-            if (key == 87) controls.skipToNext();
-            else if (key == 88) controls.skipToPrevious();
-            else if (key == 89 || key == 90) {
-                MediaMetadata meta = entry.controller.getMetadata();
-                long duration = meta == null ? 0L : Math.max(0L, meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
-                long target = MediaSources.seekTarget(state.getPosition(), state.getLastPositionUpdateTime(),
-                    state.getPlaybackSpeed(), state.getState(), duration, SystemClock.elapsedRealtime(), key);
-                if (target < 0L) return false;
-                controls.seekTo(target);
-            }
-            else if (state.getState() == PlaybackState.STATE_PLAYING) controls.pause();
-            else controls.play();
-            return true;
+            return dispatchControl(entry.controller, state, key);
         } catch (Exception unavailable) { return false; }
+    }
+
+    static boolean dispatchControl(MediaController controller, PlaybackState state, int key) {
+        if (controller == null || state == null) return false;
+        MediaController.TransportControls controls = controller.getTransportControls();
+        if (controls == null) return false;
+        if (key == 87) controls.skipToNext();
+        else if (key == 88) controls.skipToPrevious();
+        else if (key == 89 || key == 90) {
+            MediaMetadata meta = controller.getMetadata();
+            long duration = meta == null ? 0L : Math.max(0L, meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
+            long target = MediaSources.seekTarget(state.getPosition(), state.getLastPositionUpdateTime(),
+                state.getPlaybackSpeed(), state.getState(), duration, SystemClock.elapsedRealtime(), key);
+            if (target < 0L) return false;
+            controls.seekTo(target);
+        } else if (state.getState() == PlaybackState.STATE_PLAYING) {
+            controls.pause();
+        } else {
+            controls.play();
+        }
+        return true;
     }
 
     static boolean canControl(String currentId, String requestedId, PlaybackState state, int key) {
         return MediaSources.validId(currentId) && currentId.equals(requestedId) && validState(state)
             && MediaSources.supports(state.getActions(), key, state.getState() == PlaybackState.STATE_PLAYING);
+    }
+
+    static String extractSpotifyId(String packageName, String mediaId, String mediaUri) {
+        if (!SPOTIFY_TV_PACKAGE.equals(packageName) && !SPOTIFY_MUSIC_PACKAGE.equals(packageName)) return "";
+        String first = matchSpotifyId(mediaId);
+        if (!first.isEmpty()) return first;
+        return matchSpotifyId(mediaUri);
+    }
+
+    private static String matchSpotifyId(String value) {
+        if (value == null || value.isEmpty() || value.length() > 512) return "";
+        Matcher match = SPOTIFY_TRACK_PATTERN.matcher(value);
+        return match.matches() ? match.group(1) : "";
     }
 
     static SpotifyMetadata.Response snapshot(MediaMetadata metadata, PlaybackState state, String id,
@@ -255,8 +281,10 @@ final class MochyMediaBrowser {
         if (artist.isEmpty() && liveLyric.isEmpty()) artist = displaySubtitle;
         if (artist.isEmpty()) artist = first(metadata, MediaMetadata.METADATA_KEY_AUTHOR);
         String album = first(metadata, MediaMetadata.METADATA_KEY_ALBUM);
-        String youtubeId = YouTubeTrack.extract(packageName, first(metadata, MediaMetadata.METADATA_KEY_MEDIA_ID),
-            first(metadata, MediaMetadata.METADATA_KEY_MEDIA_URI));
+        String mediaId = first(metadata, MediaMetadata.METADATA_KEY_MEDIA_ID);
+        String mediaUri = first(metadata, MediaMetadata.METADATA_KEY_MEDIA_URI);
+        String youtubeId = YouTubeTrack.extract(packageName, mediaId, mediaUri);
+        String spotifyId = extractSpotifyId(packageName, mediaId, mediaUri);
         long duration = Math.max(0, metadata.getLong(MediaMetadata.METADATA_KEY_DURATION));
         Bitmap borrowed = null;
         for (String key : new String[]{MediaMetadata.METADATA_KEY_ALBUM_ART, MediaMetadata.METADATA_KEY_ART,
@@ -277,8 +305,9 @@ final class MochyMediaBrowser {
         }
         StringBuilder identity = new StringBuilder(packageName).append('\n').append(title).append('\n').append(artist)
             .append('\n').append(album).append('\n').append(duration).append('\n')
-            .append(first(metadata, MediaMetadata.METADATA_KEY_MEDIA_ID));
+            .append(mediaId);
         if (!youtubeId.isEmpty()) identity.append('\n').append(youtubeId);
+        if (!spotifyId.isEmpty()) identity.append('\n').append(spotifyId);
         String baseIdentity = identity.toString();
         int artW = 0, artH = 0, artGen = -1;
         if (borrowed != null) {
@@ -316,6 +345,7 @@ final class MochyMediaBrowser {
         response.version = 2; response.source = packageName; response.sessionId = id;
         response.sources = new SpotifyMetadata.Source[]{new SpotifyMetadata.Source(id, packageName, label, state.getState())};
         response.title = title; response.artist = artist; response.album = album;
+        response.spotifyId = spotifyId;
         response.youtubeId = youtubeId;
         response.liveLyric = liveLyric;
         response.actions = state.getActions(); response.revision = revisionHex;
@@ -333,7 +363,7 @@ final class MochyMediaBrowser {
         return response;
     }
 
-    private static boolean validState(PlaybackState state) {
+    static boolean validState(PlaybackState state) {
         if (state == null) return false;
         float speed = state.getPlaybackSpeed();
         return state.getState() >= 0 && state.getState() <= 11 && state.getPosition() >= -1

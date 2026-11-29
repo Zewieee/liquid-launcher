@@ -27,12 +27,16 @@ public final class YouTubeTrack {
             if(value.startsWith(prefix) && valid(value.substring(prefix.length())))return value.substring(prefix.length());
         try {
             URI uri=new URI(value);
-            if(!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo()!=null || uri.getPort()!=-1)return "";
+            if(!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo()!=null
+                    || (uri.getPort()!=-1 && uri.getPort()!=443))return "";
             String host=uri.getHost(),path=uri.getPath();String id="";
-            if("youtu.be".equalsIgnoreCase(host))id=path.startsWith("/") ? path.substring(1) : "";
-            else if("youtube.com".equalsIgnoreCase(host) || "www.youtube.com".equalsIgnoreCase(host)
+            if(path==null)return "";
+            if("youtu.be".equalsIgnoreCase(host)) {
+                id=path.startsWith("/") ? path.substring(1) : "";
+                if(id.endsWith("/"))id=id.substring(0,id.length()-1);
+            } else if("youtube.com".equalsIgnoreCase(host) || "www.youtube.com".equalsIgnoreCase(host)
                     || "music.youtube.com".equalsIgnoreCase(host) || "m.youtube.com".equalsIgnoreCase(host)) {
-                if("/watch".equals(path)) {
+                if("/watch".equals(path) || "/watch/".equals(path)) {
                     String query=uri.getRawQuery();if(query==null)return "";
                     boolean found=false;
                     for(String part:query.split("&")) {
@@ -42,7 +46,10 @@ public final class YouTubeTrack {
                         }
                     }
                 } else for(String prefix:new String[]{"/embed/","/shorts/","/live/"})
-                    if(path.startsWith(prefix))id=path.substring(prefix.length());
+                    if(path.startsWith(prefix)) {
+                        id=path.substring(prefix.length());
+                        if(id.endsWith("/"))id=id.substring(0,id.length()-1);
+                    }
             }
             return valid(id) ? id : "";
         }catch(Exception invalid){return "";}

@@ -49,7 +49,7 @@ public final class WallpaperThumbLoader {
         final ArrayList<WallpaperPopup.Entry> entries;final int width,height;
         final Set<Integer> loaded=new HashSet<>();
         final String[] variants;
-        int center=-1,generation,cursor,expectedCount;int[] order=new int[0];boolean running;
+        int center=-1,cursor,expectedCount;int[] order=new int[0];boolean running;
         Runnable task;volatile boolean cancelled;
         Session(Activity a,Object p,List<WallpaperPopup.Entry> e){
             activity=new WeakReference<>(a);picker=new WeakReference<>(p);entries=new ArrayList<>(e);
@@ -68,15 +68,6 @@ public final class WallpaperThumbLoader {
         }
         boolean alive(){Activity a=activity.get();return !cancelled&&a!=null&&!a.isFinishing()&&!a.isDestroyed()&&picker.get()!=null;}
         void cancel(){cancelled=true;if(task!=null)sExecutor.remove(task);for(int index:loaded)clear(picker.get(),index);loaded.clear();}
-    }
-    static int[] window(int center,int count){
-        if(count<=0)return new int[0];
-        int size=Math.min(13,count),n=0;int[] order=new int[size];order[n++]=Math.floorMod(center,count);
-        for(int distance=1;n<size;distance++){
-            order[n++]=Math.floorMod(center+distance,count);
-            if(n<size)order[n++]=Math.floorMod(center-distance,count);
-        }
-        return order;
     }
     static int[] fullOrder(int center,int count){
         if(count<=0)return new int[0];
@@ -139,7 +130,7 @@ public final class WallpaperThumbLoader {
     private static void updateWindow(Session session,int center){
         if(!session.alive()||session.entries.isEmpty()||session.center==center)return;
         if(session.loaded.size()>=session.expectedCount)return;
-        session.center=center;session.generation++;session.cursor=0;session.order=fullOrder(center,session.entries.size());
+        session.center=center;session.cursor=0;session.order=fullOrder(center,session.entries.size());
         loadNext(session);
     }
     private static void loadNext(Session session){
@@ -243,15 +234,19 @@ public final class WallpaperThumbLoader {
             return new ThumbResult(image,calculateAccent(image));
         }catch(RuntimeException|OutOfMemoryError e){Log.w(TAG,"Thumbnail decode",e);return null;}
     }
+    private static final class CacheFile{
+        final File file;final long modified,length;
+        CacheFile(File file,long modified,long length){this.file=file;this.modified=modified;this.length=length;}
+    }
     /** Runs on thumbnail workers; keeps recently read JPEGs and removes stale temp files. */
     private static synchronized void pruneDiskCache(File directory,long limit){
         File[] files=directory.listFiles();if(files==null)return;
-        long now=System.currentTimeMillis(),bytes=0;ArrayList<File> images=new ArrayList<>();
-        for(File file:files){if(!file.isFile())continue;String name=file.getName();
-            if(name.endsWith(".tmp")){if(now-file.lastModified()>3600000)file.delete();}
-            else if(name.endsWith(".jpg")){images.add(file);bytes+=file.length();}}
-        Collections.sort(images,Comparator.comparingLong(File::lastModified));
-        for(File file:images){if(bytes<=limit)break;long size=file.length();if(file.delete())bytes-=size;}
+        long now=System.currentTimeMillis(),bytes=0;ArrayList<CacheFile> images=new ArrayList<>();
+        for(File file:files){if(!file.isFile())continue;String name=file.getName();long modified=file.lastModified();
+            if(name.endsWith(".tmp")){if(now-modified>3600000L)file.delete();}
+            else if(name.endsWith(".jpg")){long size=file.length();images.add(new CacheFile(file,modified,size));bytes+=size;}}
+        Collections.sort(images,Comparator.comparingLong(entry->entry.modified));
+        for(CacheFile entry:images){if(bytes<=limit)break;if(entry.file.delete())bytes-=entry.length;}
     }
     public static int calculateAccent(Bitmap bitmap){
         if(bitmap==null||bitmap.isRecycled())return -1;long r=0,g=0,b=0;int w=bitmap.getWidth(),h=bitmap.getHeight();

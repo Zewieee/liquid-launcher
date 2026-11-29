@@ -6,11 +6,14 @@ import android.view.View;
 
 /** Match ImageView CENTER_CROP without resizing or copying wallpaper bitmaps, plus custom GLSL transition shaders. */
 public final class WallpaperTransitionCrop {
-    private static int cachedBitmapId;
-    private static final float[] cachedPalette = {
+    private static final Object PALETTE_LOCK = new Object();
+    private static java.lang.ref.WeakReference<Bitmap> cachedBitmap;
+    private static int cachedGeneration = -1;
+    private static final float[] DEFAULT_PALETTE = {
         1.0f, 0.52f, 0.18f, // u_ember default
         0.96f, 0.95f, 0.92f // u_ink default
     };
+    private static final float[] cachedPalette = DEFAULT_PALETTE.clone();
 
     private WallpaperTransitionCrop() {}
 
@@ -54,6 +57,8 @@ public final class WallpaperTransitionCrop {
     public static String label(String key, boolean vi) {
         if (key == null) return vi ? "Ngẫu nhiên" : "Random";
         switch (key) {
+            case "fade":
+                return vi ? "Mờ dần" : "Fade";
             case "cinematic-drift":
                 return vi ? "Điện ảnh" : "Cinema";
             case "glass-sweep":
@@ -452,38 +457,44 @@ public final class WallpaperTransitionCrop {
     /** Exact port of WallpaperFx.qml's lifted(c) + chroma/light palette extraction. */
     private static float[] extractPalette(Bitmap bmp) {
         if (bmp == null || bmp.isRecycled() || bmp.getWidth() <= 0 || bmp.getHeight() <= 0) {
-            return cachedPalette;
+            return DEFAULT_PALETTE.clone();
         }
-        int id = System.identityHashCode(bmp);
-        if (id == cachedBitmapId) {
-            return cachedPalette;
+        int gen = bmp.getGenerationId();
+        synchronized (PALETTE_LOCK) {
+            if (cachedBitmap != null && cachedBitmap.get() == bmp && cachedGeneration == gen) {
+                return cachedPalette.clone();
+            }
         }
         int w = bmp.getWidth(), h = bmp.getHeight();
         float bestChroma = -1f;
         float er = 1.0f, eg = 0.52f, eb = 0.18f;
         float bestLuma = -1f;
         float ir = 0.96f, ig = 0.95f, ib = 0.92f;
-        for (int gy = 0; gy < 6; gy++) {
-            int y = Math.min(h - 1, (gy * 2 + 1) * h / 12);
-            for (int gx = 0; gx < 8; gx++) {
-                int x = Math.min(w - 1, (gx * 2 + 1) * w / 16);
-                int c = bmp.getPixel(x, y);
-                float r = ((c >> 16) & 0xff) / 255f;
-                float g = ((c >> 8) & 0xff) / 255f;
-                float b = (c & 0xff) / 255f;
-                float max = Math.max(r, Math.max(g, b));
-                float min = Math.min(r, Math.min(g, b));
-                float chroma = max - min;
-                if (chroma > bestChroma) {
-                    bestChroma = chroma;
-                    er = r; eg = g; eb = b;
-                }
-                float luma = 0.299f * r + 0.587f * g + 0.114f * b;
-                if (luma > bestLuma) {
-                    bestLuma = luma;
-                    ir = r; ig = g; ib = b;
+        try {
+            for (int gy = 0; gy < 6; gy++) {
+                int y = Math.min(h - 1, (gy * 2 + 1) * h / 12);
+                for (int gx = 0; gx < 8; gx++) {
+                    int x = Math.min(w - 1, (gx * 2 + 1) * w / 16);
+                    int c = bmp.getPixel(x, y);
+                    float r = ((c >> 16) & 0xff) / 255f;
+                    float g = ((c >> 8) & 0xff) / 255f;
+                    float b = (c & 0xff) / 255f;
+                    float max = Math.max(r, Math.max(g, b));
+                    float min = Math.min(r, Math.min(g, b));
+                    float chroma = max - min;
+                    if (chroma > bestChroma) {
+                        bestChroma = chroma;
+                        er = r; eg = g; eb = b;
+                    }
+                    float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+                    if (luma > bestLuma) {
+                        bestLuma = luma;
+                        ir = r; ig = g; ib = b;
+                    }
                 }
             }
+        } catch (RuntimeException ignored) {
+            return DEFAULT_PALETTE.clone();
         }
         // Lift ember saturation >= 0.55 and lightness into [0.62, 0.82] (WallpaperFx.qml lines 78-82)
         float max = Math.max(er, Math.max(eg, eb));
@@ -500,33 +511,41 @@ public final class WallpaperTransitionCrop {
         lVal = Math.min(Math.max(lVal, 0.62f), 0.82f);
         float q = lVal < 0.5f ? lVal * (1f + sVal) : lVal + sVal - lVal * sVal;
         float p = 2f * lVal - q;
-        cachedPalette[0] = hue2rgb(p, q, hVal + 1f / 3f);
-        cachedPalette[1] = hue2rgb(p, q, hVal);
-        cachedPalette[2] = hue2rgb(p, q, hVal - 1f / 3f);
+        float[] out = new float[6];
+        out[0] = hue2rgb(p, q, hVal + 1f / 3f);
+        out[1] = hue2rgb(p, q, hVal);
+        out[2] = hue2rgb(p, q, hVal - 1f / 3f);
         // Ensure ink is a light tone even if the wallpaper is very dark
         float liftInk = bestLuma < 0.78f ? (0.78f - bestLuma) : 0f;
-        cachedPalette[3] = Math.min(1f, ir + liftInk);
-        cachedPalette[4] = Math.min(1f, ig + liftInk);
-        cachedPalette[5] = Math.min(1f, ib + liftInk);
-        cachedBitmapId = id;
-        return cachedPalette;
+        out[3] = Math.min(1f, ir + liftInk);
+        out[4] = Math.min(1f, ig + liftInk);
+        out[5] = Math.min(1f, ib + liftInk);
+        synchronized (PALETTE_LOCK) {
+            System.arraycopy(out, 0, cachedPalette, 0, 6);
+            cachedBitmap = new java.lang.ref.WeakReference<>(bmp);
+            cachedGeneration = gen;
+        }
+        return out;
     }
 
     public static void bind(int program, Bitmap oldImage, Bitmap newImage, View host) {
-        if (host != null) {
-            CrystalSoundEngine.playWallpaperApply(host.getContext());
-        }
+        if (host == null) return;
+        CrystalSoundEngine.playWallpaperApply(host.getContext());
         int width = host.getWidth(), height = host.getHeight();
         if (width <= 0 || height <= 0) {
             android.util.DisplayMetrics metrics = host.getResources().getDisplayMetrics();
             width = metrics.widthPixels; height = metrics.heightPixels;
         }
+        int oldW = (oldImage != null && !oldImage.isRecycled()) ? oldImage.getWidth() : 0;
+        int oldH = (oldImage != null && !oldImage.isRecycled()) ? oldImage.getHeight() : 0;
+        int newW = (newImage != null && !newImage.isRecycled()) ? newImage.getWidth() : 0;
+        int newH = (newImage != null && !newImage.isRecycled()) ? newImage.getHeight() : 0;
         GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "u_aspect"),
             (float)Math.max(1, width) / Math.max(1, height));
         GLES20.glUniform4fv(GLES20.glGetUniformLocation(program, "u_crop_old"), 1,
-            bounds(oldImage.getWidth(), oldImage.getHeight(), width, height), 0);
+            bounds(oldW, oldH, width, height), 0);
         GLES20.glUniform4fv(GLES20.glGetUniformLocation(program, "u_crop_new"), 1,
-            bounds(newImage.getWidth(), newImage.getHeight(), width, height), 0);
+            bounds(newW, newH, width, height), 0);
         float[] pal = extractPalette(newImage);
         int emberLoc = GLES20.glGetUniformLocation(program, "u_ember");
         if (emberLoc >= 0) {

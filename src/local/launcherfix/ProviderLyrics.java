@@ -13,11 +13,14 @@ final class ProviderLyrics {
     private static final Pattern QWORD=Pattern.compile("\\((\\d+),(\\d+)\\)");
     private static final Pattern HEADER=Pattern.compile("\\[(ti|ar|offset):([^\\]]*)\\]",Pattern.CASE_INSENSITIVE);
     private static final Pattern CREDIT=Pattern.compile("^(?:作[词詞曲]|[编編]曲|制作人|製作人|Lyrics(?: by)?|Composed(?: by)?|Arranged(?: by)?|Producer)\\s*[:：].*",Pattern.CASE_INSENSITIVE);
+    private static final Pattern XML_DECL=Pattern.compile("<!\\s*(DOCTYPE|ENTITY)",Pattern.CASE_INSENSITIVE);
     static long time(String value) {
-        if (value==null || value.isEmpty()) throw new IllegalArgumentException("Missing time");
+        if (value==null) throw new IllegalArgumentException("Missing time");
+        value=value.trim();
+        if (value.isEmpty()) throw new IllegalArgumentException("Missing time");
         double scale=1000;
-        if (value.endsWith("ms")) { scale=1; value=value.substring(0,value.length()-2); }
-        else if (value.endsWith("s")) value=value.substring(0,value.length()-1);
+        if (value.endsWith("ms")) { scale=1; value=value.substring(0,value.length()-2).trim(); }
+        else if (value.endsWith("s")) value=value.substring(0,value.length()-1).trim();
         if (!value.matches("\\d+(?:\\.\\d+)?|\\d+:[0-5]\\d(?:\\.\\d+)?|\\d+:[0-5]\\d:[0-5]\\d(?:\\.\\d+)?"))
             throw new IllegalArgumentException("Unsupported time");
         double seconds=0;
@@ -31,7 +34,7 @@ final class ProviderLyrics {
         catch (NumberFormatException invalid) { throw new IllegalArgumentException("Time bounds",invalid); }
     }
     private static void xml(String text,DefaultHandler handler) {
-        if (text==null || text.length()>262144 || Pattern.compile("<!\\s*(DOCTYPE|ENTITY)",Pattern.CASE_INSENSITIVE).matcher(text).find())
+        if (text==null || text.length()>262144 || XML_DECL.matcher(text).find())
             throw new IllegalArgumentException("Unsupported XML declaration/size");
         try {
             SAXParserFactory factory=SAXParserFactory.newInstance(); factory.setNamespaceAware(true);
@@ -42,6 +45,11 @@ final class ProviderLyrics {
         } catch (Exception invalid) { throw new IllegalArgumentException("Invalid lyric XML",invalid); }
     }
     private static String tag(String local,String qualified) { return local.isEmpty() ? qualified.replaceFirst("^.*:","") : local; }
+    private static boolean isCjkOrKana(char c) {
+        Character.UnicodeScript script=Character.UnicodeScript.of(c);
+        return script==Character.UnicodeScript.HAN || script==Character.UnicodeScript.HIRAGANA
+            || script==Character.UnicodeScript.KATAKANA || (c>=0x3000 && c<=0x303F) || (c>=0xFF01 && c<=0xFF60);
+    }
     private static final class Row {
         final long start,end;
         final StringBuilder text=new StringBuilder();
@@ -56,12 +64,20 @@ final class ProviderLyrics {
         Span(int depth,int from,long start,long end) { this.depth=depth; this.from=from; this.start=start; this.end=end; }
     }
     static Lyrics ttml(String value,long duration) {
-        return ttml(value,duration,false);
+        return ttml(value,duration,false,-1L);
     }
     static Lyrics ttml(String value,long duration,boolean exactRecording) {
+        return ttml(value,duration,exactRecording,-1L);
+    }
+    static Lyrics ttml(String value,long duration,boolean exactRecording,long customToleranceMs) {
+        final long bodyTolerance=customToleranceMs>=0L ? customToleranceMs
+            : (exactRecording && duration>=120_000L
+                ? Math.min(10_000L,Math.round(duration*0.06)) : 2000L);
+        final long maxAllowedEnd=duration+bodyTolerance;
         final TreeMap<Long,Row> rows=new TreeMap<>();
         xml(value,new DefaultHandler() {
             int depth,bodyDepth,skipDepth,total,wordCount; Row row;
+            boolean pendingSpace;
             final ArrayDeque<Span> spans=new ArrayDeque<>();
             @Override public void startElement(String uri,String local,String q,Attributes a) {
                 String name=tag(local,q); if (++depth>16) throw new IllegalArgumentException("XML depth");
@@ -71,10 +87,8 @@ final class ProviderLyrics {
                     bodyDepth=depth;
                     if (a.getValue("dur")!=null) {
                         long declared=time(a.getValue("dur"));
-                        long mvTolerance=exactRecording && duration>=120_000L
-                            ? Math.min(10_000L,Math.round(duration*0.06)) : 2000L;
-                        // Exact catalogue recordings may include a short silent TTML outro or MV intro/outro drift; cue bounds stay strict.
-                        if(Math.abs(declared-duration)>mvTolerance && !(exactRecording && declared>=duration && declared-duration<=5000))
+                        // Exact catalogue recordings may include a short silent TTML outro or MV intro/outro drift; cue bounds align with body tolerance.
+                        if(Math.abs(declared-duration)>bodyTolerance && !(exactRecording && declared>=duration && declared-duration<=5000))
                             throw new IllegalArgumentException("Different recording duration");
                     }
                 }
@@ -83,18 +97,49 @@ final class ProviderLyrics {
                     && Arrays.asList("x-bg","x-translation","x-transliteration").contains(a.getValue(i))) { skipDepth=depth; return; }
                 if (name.equals("p")) {
                     if (row!=null) throw new IllegalArgumentException("Nested lyric line");
-                    row=new Row(time(a.getValue("begin")),time(a.getValue("end"))); spans.clear();
+                    long pStart=time(a.getValue("begin"));
+                    String pEndAttr=a.getValue("end"), pDurAttr=a.getValue("dur");
+                    long pEnd=pEndAttr!=null ? time(pEndAttr) : pDurAttr!=null ? pStart+time(pDurAttr) : -1L;
+                    if (pEnd<0) throw new IllegalArgumentException("Missing time");
+                    row=new Row(pStart,pEnd); spans.clear(); pendingSpace=false;
                 } else if (row!=null && name.equals("span")) {
+                    if (pendingSpace) {
+                        pendingSpace=false;
+                        if (row.text.length()>0) {
+                            char prev=row.text.charAt(row.text.length()-1);
+                            if (!Character.isWhitespace(prev) && !isCjkOrKana(prev)) {
+                                row.text.append(' ');
+                                if (row.text.length()>512) throw new IllegalArgumentException("Lyric line too long");
+                            }
+                        }
+                    }
                     long start=a.getValue("begin")==null ? -1 : time(a.getValue("begin"));
-                    long end=a.getValue("end")==null ? row.end : time(a.getValue("end"));
+                    String sEndAttr=a.getValue("end"), sDurAttr=a.getValue("dur");
+                    long end=sEndAttr!=null ? time(sEndAttr)
+                        : (start>=0 && sDurAttr!=null ? start+time(sDurAttr) : row.end);
                     if (start>=0) for (Span parent:spans) parent.child=true;
                     spans.push(new Span(depth,row.text.length(),start,end));
-                } else if (row!=null && name.equals("br")) row.text.append('\n');
+                } else if (row!=null && name.equals("br")) { pendingSpace=false; row.text.append('\n'); }
             }
             @Override public void characters(char[] chars,int start,int length) {
                 if (row==null || skipDepth>0) return;
                 String text=new String(chars,start,length);
-                if (text.trim().isEmpty() && (text.indexOf('\n')>=0 || text.indexOf('\r')>=0)) return;
+                if (text.trim().isEmpty() && (pendingSpace || text.indexOf('\n')>=0 || text.indexOf('\r')>=0)) {
+                    if (spans.isEmpty() && row.text.length()>0 && !Character.isWhitespace(row.text.charAt(row.text.length()-1))) {
+                        pendingSpace=true;
+                    }
+                    return;
+                }
+                if (pendingSpace) {
+                    pendingSpace=false;
+                    if (row.text.length()>0 && !text.isEmpty()
+                            && !Character.isWhitespace(row.text.charAt(row.text.length()-1))
+                            && !Character.isWhitespace(text.charAt(0))
+                            && !isCjkOrKana(row.text.charAt(row.text.length()-1))
+                            && !isCjkOrKana(text.charAt(0))) {
+                        row.text.append(' ');
+                    }
+                }
                 row.text.append(text);
                 if (row.text.length()>512) throw new IllegalArgumentException("Lyric line too long");
             }
@@ -111,8 +156,9 @@ final class ProviderLyrics {
                         row.words.add(new Lyrics.Word(span.from,row.text.length(),span.start,span.end));
                     }
                 } else if (row!=null && name.equals("p")) {
+                    pendingSpace=false;
                     total+=row.text.length();
-                    if (total>65536 || rows.size()>=2048 || row.end>duration+2000) throw new IllegalArgumentException("Lyric bounds");
+                    if (total>65536 || rows.size()>=2048 || row.end>maxAllowedEnd) throw new IllegalArgumentException("Lyric bounds");
                     if (!row.text.toString().trim().isEmpty() && !rows.containsKey(row.start)) rows.put(row.start,row);
                     row=null;
                 }

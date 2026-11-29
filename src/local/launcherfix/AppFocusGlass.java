@@ -11,7 +11,7 @@ public final class AppFocusGlass {
  public static void bind(View view){if(view==null)return;State state=state(view);if(view.getBackground()!=state.outline)state.base=view.getBackground();if(view.isFocused())view.setBackground(state.outline);}
  public static void focus(View view,boolean focused){if(view==null)return;State state=focused?state(view):get(view);if(state==null)return;if(focused){if(view.getBackground()!=state.outline)state.base=view.getBackground();view.setBackground(state.outline);}else if(view.getBackground()==state.outline)view.setBackground(state.base);}
  public static boolean skipFill(View view){return view!=null&&view.isFocused()&&get(view)!=null;}
- public static void drawMarker(View view,Canvas canvas){Highlight highlight=MARKERS.get(view);float density=view.getResources().getDisplayMetrics().density;if(highlight==null){highlight=new Highlight(density);MARKERS.put(view,highlight);}int inset=Math.round(6*density);highlight.setBounds(inset,inset,Math.max(inset,view.getWidth()-inset),Math.max(inset,view.getHeight()-inset));highlight.draw(canvas);}
+ public static void drawMarker(View view,Canvas canvas){if(view==null||canvas==null)return;Highlight highlight=MARKERS.get(view);float density=view.getResources().getDisplayMetrics().density;if(highlight==null){highlight=new Highlight(density);MARKERS.put(view,highlight);}int inset=Math.round(6*density);highlight.setBounds(inset,inset,Math.max(inset,view.getWidth()-inset),Math.max(inset,view.getHeight()-inset));highlight.draw(canvas);}
  private static final class State implements View.OnAttachStateChangeListener {
   Drawable base;final Drawable outline;
   State(View view){base=view.getBackground();outline=new ColorDrawable(Color.TRANSPARENT);}

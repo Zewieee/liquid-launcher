@@ -7,7 +7,6 @@ import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.media.session.MediaSession;
-import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
@@ -17,7 +16,6 @@ import android.os.RemoteException;
 import android.os.Looper;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -56,21 +54,59 @@ public final class SpotifyMediaBridge {
         Object manager = service.invoke(null);
         String authority = LAUNCHER + ".spotifybridge";
         IBinder token = new Binder();
-        java.lang.reflect.Method acquire = manager.getClass().getMethod("getContentProviderExternal",
-            String.class, int.class, IBinder.class, String.class); acquire.setAccessible(true);
-        Object holder = acquire.invoke(manager, authority, 0, token, "liquid_spotify_bridge");
+        Object holder;
+        try {
+            java.lang.reflect.Method acquire = manager.getClass().getMethod("getContentProviderExternal",
+                String.class, int.class, IBinder.class, String.class); acquire.setAccessible(true);
+            holder = acquire.invoke(manager, authority, 0, token, "liquid_spotify_bridge");
+        } catch (NoSuchMethodException olderApi) {
+            java.lang.reflect.Method acquire = manager.getClass().getMethod("getContentProviderExternal",
+                String.class, int.class, IBinder.class); acquire.setAccessible(true);
+            holder = acquire.invoke(manager, authority, 0, token);
+        }
         if (holder == null) throw new IllegalStateException("Launcher provider unavailable");
         try {
             java.lang.reflect.Field field = holder.getClass().getField("provider"); field.setAccessible(true);
             Object provider = field.get(holder);
-            java.lang.reflect.Method call = provider.getClass().getMethod("call", String.class, String.class,
-                String.class, String.class, Bundle.class); call.setAccessible(true);
-            return (Bundle) call.invoke(provider, "com.android.shell", authority, "connect", null, connection);
+            return invokeProviderCall(provider, authority, "connect", null, connection);
         } finally {
-            java.lang.reflect.Method release = manager.getClass().getMethod("removeContentProviderExternalAsUser",
-                String.class, IBinder.class, int.class); release.setAccessible(true);
-            release.invoke(manager, authority, token, 0);
+            try {
+                java.lang.reflect.Method release = manager.getClass().getMethod("removeContentProviderExternalAsUser",
+                    String.class, IBinder.class, int.class); release.setAccessible(true);
+                release.invoke(manager, authority, token, 0);
+            } catch (NoSuchMethodException olderApi) {
+                java.lang.reflect.Method release = manager.getClass().getMethod("removeContentProviderExternal",
+                    String.class, IBinder.class); release.setAccessible(true);
+                release.invoke(manager, authority, token);
+            }
         }
+    }
+
+    private static Bundle invokeProviderCall(Object provider, String authority, String method,
+                                             String arg, Bundle extras) throws Exception {
+        Class<?> type = provider.getClass();
+        // Prefer newest IContentProvider.call signature first; getMethods() order is unspecified
+        // and Android 10 still keeps the deprecated 4-arg stub that passes "unknown" authority.
+        try {
+            Class<?> attrType = Class.forName("android.content.AttributionSource");
+            java.lang.reflect.Method call = type.getMethod("call", attrType, String.class, String.class, String.class, Bundle.class);
+            call.setAccessible(true);
+            Object attr = shell != null ? shell.getClass().getMethod("getAttributionSource").invoke(shell) : null;
+            return (Bundle) call.invoke(provider, attr, authority, method, arg, extras);
+        } catch (ClassNotFoundException | NoSuchMethodException ignored) {}
+        try {
+            java.lang.reflect.Method call = type.getMethod("call", String.class, String.class, String.class, String.class, String.class, Bundle.class);
+            call.setAccessible(true);
+            return (Bundle) call.invoke(provider, "com.android.shell", null, authority, method, arg, extras);
+        } catch (NoSuchMethodException ignored) {}
+        try {
+            java.lang.reflect.Method call = type.getMethod("call", String.class, String.class, String.class, String.class, Bundle.class);
+            call.setAccessible(true);
+            return (Bundle) call.invoke(provider, "com.android.shell", authority, method, arg, extras);
+        } catch (NoSuchMethodException ignored) {}
+        java.lang.reflect.Method call = type.getMethod("call", String.class, String.class, String.class, Bundle.class);
+        call.setAccessible(true);
+        return (Bundle) call.invoke(provider, "com.android.shell", method, arg, extras);
     }
 
     public static void main(String[] args) throws Exception {
@@ -145,21 +181,49 @@ public final class SpotifyMediaBridge {
         }
     }
 
-    private static List<MediaController> sessions(MediaSessionManager manager) {
-        List<MediaController> live = new ArrayList<>();
-        for (MediaController controller : manager.getActiveSessions(null)) {
-            if (live.size()>=16) break;
-            if (LAUNCHER.equals(controller.getPackageName()) || !MediaSources.validPackage(controller.getPackageName())) continue;
-            PlaybackState state=controller.getPlaybackState();
-            MediaMetadata meta=controller.getMetadata();
-            if (state==null && meta==null) continue;
-            if (state!=null && state.getState()==PlaybackState.STATE_NONE && meta==null) continue;
-            live.add(controller);
+    private static final class SessionEntry {
+        final MediaController controller;
+        final MediaSession.Token token;
+        final String id, packageName;
+        final MediaMetadata metadata;
+        final PlaybackState playback;
+        SessionEntry(MediaController controller, MediaSession.Token token, String id,
+                     String packageName, MediaMetadata metadata, PlaybackState playback) {
+            this.controller = controller;
+            this.token = token;
+            this.id = id;
+            this.packageName = packageName;
+            this.metadata = metadata;
+            this.playback = playback;
         }
+    }
+
+    private static List<SessionEntry> sessions(MediaSessionManager manager) {
+        List<SessionEntry> live = new ArrayList<>();
         java.util.HashSet<MediaSession.Token> tokens = new java.util.HashSet<>();
-        for (MediaController controller:live) {
-            MediaSession.Token token=controller.getSessionToken(); tokens.add(token);
-            if (!ids.containsKey(token)) ids.put(token,UUID.randomUUID().toString().replace("-",""));
+        List<MediaController> raw = manager.getActiveSessions(null);
+        if (raw != null) {
+            for (MediaController controller : raw) {
+                if (live.size() >= 16) break;
+                if (controller == null) continue;
+                try {
+                    String pkg = controller.getPackageName();
+                    if (LAUNCHER.equals(pkg) || !MediaSources.validPackage(pkg)) continue;
+                    MediaSession.Token token = controller.getSessionToken();
+                    if (token == null || tokens.contains(token)) continue;
+                    PlaybackState state = controller.getPlaybackState();
+                    MediaMetadata meta = controller.getMetadata();
+                    if (state == null && meta == null) continue;
+                    if (state != null && state.getState() == PlaybackState.STATE_NONE && meta == null) continue;
+                    tokens.add(token);
+                    String id = ids.get(token);
+                    if (id == null) {
+                        id = UUID.randomUUID().toString().replace("-", "");
+                        ids.put(token, id);
+                    }
+                    live.add(new SessionEntry(controller, token, id, pkg, meta, state));
+                } catch (Exception ignored) {}
+            }
         }
         ids.keySet().retainAll(tokens);
         return live;
@@ -167,56 +231,66 @@ public final class SpotifyMediaBridge {
 
     private static synchronized boolean control(MediaSessionManager manager,String id,int key) {
         if (!MediaSources.validId(id)) return false;
-        for (MediaController controller:sessions(manager)) {
-            if (!id.equals(ids.get(controller.getSessionToken()))) continue;
-            PlaybackState state=controller.getPlaybackState();
-            if (state==null) return false;
-            boolean playing=state.getState()==PlaybackState.STATE_PLAYING;
-            if (!MediaSources.supports(state.getActions(),key,playing)) return false;
-            MediaController.TransportControls controls=controller.getTransportControls();
-            if (key==87) controls.skipToNext();
-            else if (key==88) controls.skipToPrevious();
-            else if (key==89 || key==90) {
-                MediaMetadata meta=controller.getMetadata();
-                long duration=meta==null ? 0L : Math.max(0L, meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
-                long target=MediaSources.seekTarget(state.getPosition(), state.getLastPositionUpdateTime(),
-                    state.getPlaybackSpeed(), state.getState(), duration, android.os.SystemClock.elapsedRealtime(), key);
-                if (target<0L) return false;
-                controls.seekTo(target);
+        for (SessionEntry entry : sessions(manager)) {
+            if (!id.equals(entry.id)) continue;
+            try {
+                PlaybackState state = entry.playback;
+                if (state == null) return false;
+                boolean playing = state.getState() == PlaybackState.STATE_PLAYING;
+                if (!MediaSources.supports(state.getActions(), key, playing)) return false;
+                MediaController.TransportControls controls = entry.controller.getTransportControls();
+                if (controls == null) return false;
+                if (key == 87) controls.skipToNext();
+                else if (key == 88) controls.skipToPrevious();
+                else if (key == 89 || key == 90) {
+                    MediaMetadata meta = entry.metadata;
+                    long duration = meta == null ? 0L : Math.max(0L, meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
+                    long target = MediaSources.seekTarget(state.getPosition(), state.getLastPositionUpdateTime(),
+                        state.getPlaybackSpeed(), state.getState(), duration, android.os.SystemClock.elapsedRealtime(), key);
+                    if (target < 0L) return false;
+                    controls.seekTo(target);
+                }
+                else if (playing) controls.pause(); else controls.play();
+                return true;
+            } catch (Exception ignored) {
+                return false;
             }
-            else if (playing) controls.pause(); else controls.play();
-            return true;
         }
         return false;
     }
 
+    private static int sanitizeState(PlaybackState state) {
+        if (state == null) return PlaybackState.STATE_NONE;
+        int raw = state.getState();
+        return (raw >= 0 && raw <= 11) ? raw : PlaybackState.STATE_NONE;
+    }
+
     private static Snapshot read(MediaSessionManager manager,String preferred) throws Exception {
-        MediaMetadata metadata = null;
-        List<MediaController> controllers = sessions(manager);
-        String[] references=new String[controllers.size()];int[] states=new int[controllers.size()];
-        boolean[] hasTitles=new boolean[controllers.size()];
-        JSONArray choices=new JSONArray();
-        for (int i=0;i<controllers.size();i++) {
-            MediaController controller=controllers.get(i);
-            references[i]=ids.get(controller.getSessionToken());
-            PlaybackState st=controller.getPlaybackState();
-            states[i]=st==null ? PlaybackState.STATE_NONE : st.getState();
-            MediaMetadata cm=controller.getMetadata();
-            String ct=text(cm, MediaMetadata.METADATA_KEY_TITLE);
-            if (ct.isEmpty()) ct=text(cm, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
-            hasTitles[i]=!ct.isEmpty();
-            String label=controller.getPackageName();
-            try { label=shell.getPackageManager().getApplicationLabel(shell.getPackageManager().getApplicationInfo(label,0)).toString(); }
-            catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
-            label=label.substring(0,Math.min(80,label.length()));
-            choices.put(new JSONObject().put("id",references[i]).put("package",controller.getPackageName())
-                .put("label",label).put("state",states[i]));
+        List<SessionEntry> entries = sessions(manager);
+        String[] references = new String[entries.size()];
+        int[] states = new int[entries.size()];
+        boolean[] hasTitles = new boolean[entries.size()];
+        JSONArray choices = new JSONArray();
+        for (int i = 0; i < entries.size(); i++) {
+            SessionEntry entry = entries.get(i);
+            references[i] = entry.id;
+            states[i] = sanitizeState(entry.playback);
+            MediaMetadata cm = entry.metadata;
+            String ct = text(cm, MediaMetadata.METADATA_KEY_TITLE);
+            if (ct.isEmpty()) ct = text(cm, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+            hasTitles[i] = !ct.isEmpty();
+            String label = entry.packageName;
+            try { label = shell.getPackageManager().getApplicationLabel(shell.getPackageManager().getApplicationInfo(label, 0)).toString(); }
+            catch (Exception ignored) {}
+            label = label.substring(0, Math.min(80, label.length()));
+            choices.put(new JSONObject().put("id", references[i]).put("package", entry.packageName)
+                .put("label", label).put("state", states[i]));
         }
-        int index=MediaSources.choose(references,states,hasTitles,preferred);
-        MediaController selected=index<0 ? null : controllers.get(index);
-        String sessionId=index<0 ? "" : references[index];
-        String source=selected==null ? "" : selected.getPackageName();
-        if (selected != null) metadata = selected.getMetadata();
+        int index = MediaSources.choose(references, states, hasTitles, preferred);
+        SessionEntry selected = index < 0 ? null : entries.get(index);
+        String sessionId = index < 0 ? "" : references[index];
+        String source = selected == null ? "" : selected.packageName;
+        MediaMetadata metadata = selected == null ? null : selected.metadata;
         String title = text(metadata, MediaMetadata.METADATA_KEY_TITLE);
         if (title.isEmpty()) title = text(metadata, MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
         String displaySubtitle = text(metadata, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
@@ -229,24 +303,41 @@ public final class SpotifyMediaBridge {
         if (metadata != null) {
             for (String key : new String[]{MediaMetadata.METADATA_KEY_ALBUM_ART,
                     MediaMetadata.METADATA_KEY_ART, MediaMetadata.METADATA_KEY_DISPLAY_ICON}) {
-                art = metadata.getBitmap(key);
-                if (art != null && !art.isRecycled()) break;
+                try {
+                    Bitmap candidate = metadata.getBitmap(key);
+                    if (candidate != null && !candidate.isRecycled() && candidate.getWidth() > 0 && candidate.getHeight() > 0) {
+                        art = candidate; break;
+                    }
+                } catch (RuntimeException ignored) {}
             }
             if (art == null) {
                 try {
                     android.media.MediaDescription desc = metadata.getDescription();
                     Bitmap icon = desc == null ? null : desc.getIconBitmap();
-                    if (icon != null && !icon.isRecycled()) art = icon;
+                    if (icon != null && !icon.isRecycled() && icon.getWidth() > 0 && icon.getHeight() > 0) art = icon;
                 } catch (RuntimeException ignored) {}
             }
         }
-        String youtubeId=YouTubeTrack.extract(source,text(metadata,MediaMetadata.METADATA_KEY_MEDIA_ID),text(metadata,MediaMetadata.METADATA_KEY_MEDIA_URI));
+        String mediaId = text(metadata, MediaMetadata.METADATA_KEY_MEDIA_ID);
+        String mediaUri = text(metadata, MediaMetadata.METADATA_KEY_MEDIA_URI);
+        String youtubeId = YouTubeTrack.extract(source, mediaId, mediaUri);
         StringBuilder identity = new StringBuilder(sessionId).append('\n').append(youtubeId).append('\n').append(title).append('\n').append(artist).append('\n')
-            .append(text(metadata, MediaMetadata.METADATA_KEY_MEDIA_ID));
+            .append(mediaId);
         if (art != null && !art.isRecycled()) {
-            identity.append(':').append(art.getWidth()).append('x').append(art.getHeight());
-            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++)
-                identity.append(':').append(art.getPixel((2*x+1)*art.getWidth()/16, (2*y+1)*art.getHeight()/16));
+            int withoutArt = identity.length();
+            try {
+                int aw = art.getWidth(), ah = art.getHeight();
+                if (aw > 0 && ah > 0) {
+                    identity.append(':').append(aw).append('x').append(ah);
+                    for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++)
+                        identity.append(':').append(art.getPixel((2*x+1)*aw/16, (2*y+1)*ah/16));
+                } else {
+                    art = null;
+                }
+            } catch (RuntimeException unreadableArt) {
+                identity.setLength(withoutArt);
+                art = null;
+            }
         }
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(identity.toString().getBytes(StandardCharsets.UTF_8));
         StringBuilder hex = new StringBuilder(64);
@@ -259,26 +350,45 @@ public final class SpotifyMediaBridge {
             }
             cachedArt = encoded; cachedRevision = revision;
         }
+        String spId = "";
+        if (SPOTIFY.equals(source)) {
+            spId = spotifyId(mediaId);
+            if (spId.isEmpty()) spId = spotifyId(mediaUri);
+        }
         JSONObject info = new JSONObject().put("version", 2).put("source", source)
-            .put("sessionId",sessionId).put("sources",choices)
+            .put("sessionId", sessionId).put("sources", choices)
             .put("revision", revision).put("title", title).put("artist", artist)
             .put("album", text(metadata, MediaMetadata.METADATA_KEY_ALBUM))
-            .put("youtubeId",youtubeId)
-            .put("spotifyId", SPOTIFY.equals(source) ? spotifyId(text(metadata,MediaMetadata.METADATA_KEY_MEDIA_ID)) : "");
+            .put("youtubeId", youtubeId)
+            .put("spotifyId", spId);
         if (!liveLyric.isEmpty()) info.put("liveLyric", liveLyric);
-        PlaybackState playback = selected == null ? null : selected.getPlaybackState();
+        PlaybackState playback = selected == null ? null : selected.playback;
         if (playback != null) {
-            long duration = metadata == null ? 0 : Math.max(0, metadata.getLong(MediaMetadata.METADATA_KEY_DURATION));
+            long duration = metadata == null ? 0L : Math.max(0L, metadata.getLong(MediaMetadata.METADATA_KEY_DURATION));
+            long position = playback.getPosition() >= -1L ? playback.getPosition() : -1L;
+            long updated = playback.getLastPositionUpdateTime() >= 0L ? playback.getLastPositionUpdateTime() : 0L;
+            float rawSpeed = playback.getPlaybackSpeed();
+            float speed = (Float.isNaN(rawSpeed) || Float.isInfinite(rawSpeed)) ? 1.0f
+                : Math.max(-16f, Math.min(16f, rawSpeed));
+            int st = sanitizeState(playback);
+            long actions = playback.getActions() >= 0L ? playback.getActions() : 0L;
             info.put("playback", new JSONObject().put("duration", duration)
-                .put("position", playback.getPosition()).put("updated", playback.getLastPositionUpdateTime())
-                .put("speed", playback.getPlaybackSpeed()).put("state", playback.getState()).put("actions",playback.getActions()));
+                .put("position", position).put("updated", updated)
+                .put("speed", speed).put("state", st).put("actions", actions));
         }
         return new Snapshot(info, revision, cachedArt);
     }
 
     private static byte[] encodeArtwork(Bitmap art) {
-        int width = art.getWidth(), height = art.getHeight(), maxDim = Math.max(width, height);
-        if (maxDim < 1) return new byte[0];
+        int width, height, maxDim;
+        try {
+            width = art.getWidth();
+            height = art.getHeight();
+            maxDim = Math.max(width, height);
+            if (width < 1 || height < 1) return new byte[0];
+        } catch (RuntimeException unreadable) {
+            return new byte[0];
+        }
         if (maxDim <= 320) {
             try (ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
                 if (art.compress(Bitmap.CompressFormat.PNG, 100, bytes) && bytes.size() <= 524288)
@@ -286,9 +396,10 @@ public final class SpotifyMediaBridge {
             } catch (Exception ignored) {}
         }
         float scale = Math.min(1f, 1024f / maxDim);
-        Bitmap scaled = scale < 1f ? Bitmap.createScaledBitmap(art,
-            Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), true) : art;
+        Bitmap scaled = null;
         try {
+            scaled = scale < 1f ? Bitmap.createScaledBitmap(art,
+                Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), true) : art;
             if (!scaled.hasAlpha()) {
                 for (int quality : new int[]{92, 82}) {
                     try (ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
@@ -313,15 +424,17 @@ public final class SpotifyMediaBridge {
                 } catch (Exception ignored) {
                 } finally { opaque.recycle(); }
             }
-        } finally { if (scaled != art) scaled.recycle(); }
+        } catch (RuntimeException | OutOfMemoryError ignored) {
+        } finally { if (scaled != null && scaled != art) scaled.recycle(); }
         float fallbackScale = Math.min(1f, 320f / maxDim);
-        Bitmap fallback = fallbackScale < 1f ? Bitmap.createScaledBitmap(art,
-            Math.max(1, Math.round(width * fallbackScale)), Math.max(1, Math.round(height * fallbackScale)), true) : art;
+        Bitmap fallback = null;
         try (ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+            fallback = fallbackScale < 1f ? Bitmap.createScaledBitmap(art,
+                Math.max(1, Math.round(width * fallbackScale)), Math.max(1, Math.round(height * fallbackScale)), true) : art;
             if (fallback.compress(Bitmap.CompressFormat.PNG, 100, bytes) && bytes.size() <= 524288)
                 return bytes.toByteArray();
-        } catch (Exception ignored) {
-        } finally { if (fallback != art) fallback.recycle(); }
+        } catch (Exception | OutOfMemoryError ignored) {
+        } finally { if (fallback != null && fallback != art) fallback.recycle(); }
         return new byte[0];
     }
 

@@ -25,13 +25,24 @@ public final class SettingsIconPanel {
     }
 
     private void build(LinearLayout panel) {
-        LinearLayout right=(LinearLayout)panel.findViewWithTag(WallpaperIcons.TAG).getParent();
+        if (popup == null || popup.activity == null || panel == null) return;
+        View tintView = panel.findViewWithTag(WallpaperIcons.TAG);
+        if (!(tintView instanceof TextView) || !(tintView.getParent() instanceof LinearLayout)) return;
+        LinearLayout right = (LinearLayout) tintView.getParent();
+        if (right.getChildCount() < 3 || popup.columnChips == null || popup.dockChips == null
+                || popup.columnChips.length < 4 || popup.dockChips.length < 4) return;
+        View transView = panel.findViewWithTag(CrystalSoundEngine.TAG_TRANSITION_SETTING);
+        View ambientView = panel.findViewWithTag(CrystalSoundEngine.TAG_AMBIENT_SETTING);
+        View soundView = panel.findViewWithTag(CrystalSoundEngine.TAG_SETTING);
+        View r0 = right.getChildAt(0), r1 = right.getChildAt(1), r2 = right.getChildAt(2);
+        if (!(transView instanceof TextView) || !(ambientView instanceof TextView) || !(soundView instanceof TextView)
+                || !(r0 instanceof TextView) || !(r1 instanceof TextView) || !(r2 instanceof TextView)
+                || popup.wallpaperRow == null || popup.animationsRow == null || popup.advancedRow == null) return;
         TextView[] actions={popup.wallpaperRow,popup.animationsRow,popup.advancedRow,
-            panel.findViewWithTag(CrystalSoundEngine.TAG_TRANSITION_SETTING),
-            panel.findViewWithTag(CrystalSoundEngine.TAG_AMBIENT_SETTING),
-            (TextView)right.getChildAt(0),panel.findViewWithTag(WallpaperIcons.TAG),
-            (TextView)right.getChildAt(1),panel.findViewWithTag(CrystalSoundEngine.TAG_SETTING),
-            (TextView)right.getChildAt(2)};
+            (TextView)transView,(TextView)ambientView,
+            (TextView)r0,(TextView)tintView,
+            (TextView)r1,(TextView)soundView,
+            (TextView)r2};
         for(TextView view:popup.columnChips) detach(view);
         for(TextView view:popup.dockChips) detach(view);
         for(TextView view:actions) detach(view);
@@ -99,12 +110,33 @@ public final class SettingsIconPanel {
                 else return false;
                 if(event.getAction()!=KeyEvent.ACTION_DOWN)return true;
                 if(nextRow<0||nextRow>=rows.length)return true;
-                if(nextRow!=r)nextCol=Math.min(rows[nextRow].length-1,
-                    (int)((c+.5f)*rows[nextRow].length/rows[r].length));
+                if(nextRow!=r) {
+                    int len=rows[nextRow].length;
+                    int anchorCol=Math.min(len-1,(int)((c+.5f)*len/rows[r].length));
+                    for(int offset=0;offset<len;offset++) {
+                        int rightCol=anchorCol+offset;
+                        if(rightCol<len) {
+                            View target=rows[nextRow][rightCol];
+                            if(target!=null&&target.getVisibility()==View.VISIBLE&&target.isEnabled()&&target.isFocusable()) {
+                                target.requestFocus();return true;
+                            }
+                        }
+                        if(offset>0) {
+                            int leftCol=anchorCol-offset;
+                            if(leftCol>=0) {
+                                View target=rows[nextRow][leftCol];
+                                if(target!=null&&target.getVisibility()==View.VISIBLE&&target.isEnabled()&&target.isFocusable()) {
+                                    target.requestFocus();return true;
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                }
                 int direction=key==KeyEvent.KEYCODE_DPAD_LEFT?-1:1;
                 while(nextCol>=0&&nextCol<rows[nextRow].length) {
                     View target=rows[nextRow][nextCol];
-                    if(target.isEnabled()&&target.isFocusable()){target.requestFocus();return true;}
+                    if(target!=null&&target.getVisibility()==View.VISIBLE&&target.isEnabled()&&target.isFocusable()){target.requestFocus();return true;}
                     nextCol+=direction;
                 }
                 return true;
@@ -112,7 +144,9 @@ public final class SettingsIconPanel {
         }
     }
 
-    private static void detach(View view) { ((android.view.ViewGroup)view.getParent()).removeView(view); }
+    private static void detach(View view) {
+        if(view!=null&&view.getParent() instanceof ViewGroup)((ViewGroup)view.getParent()).removeView(view);
+    }
 
     private void optionGroup(LinearLayout parent,TextView[] chips,int kind,int margin) {
         LinearLayout group=new LinearLayout(popup.activity);
@@ -206,6 +240,7 @@ public final class SettingsIconPanel {
             Rect bounds=getBounds();
             boolean toggle=kind==ANIMATION||kind==EFFECTS||kind==TINT;
             float size=Math.min(px(kind>=COLUMNS?34:32),Math.min(bounds.width()-px(8),bounds.height()-px(12)));
+            if(size<=0f)return;
             int save=canvas.save();
             canvas.translate(bounds.exactCenterX()-size/2,bounds.exactCenterY()-size/2-(toggle?px(7):0));
             canvas.scale(size/32,size/32);

@@ -36,13 +36,19 @@ public final class DockStats {
     private static final long CPU_INTERVAL=3000, RAM_INTERVAL=5000;
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static final ThreadPoolExecutor WORKER=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,
-        new ArrayBlockingQueue<Runnable>(1),task->new Thread(()->{
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            task.run();
-        },"launcher-dock-stats"));
+        new ArrayBlockingQueue<Runnable>(1),task->{
+            Thread t=new Thread(()->{
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                task.run();
+            },"launcher-dock-stats");
+            t.setDaemon(true);
+            return t;
+        });
     private static final WeakHashMap<Activity,Host> HOSTS=new WeakHashMap<>();
-    // A denied/unavailable system source is not retried on every sample or resume.
+    // Retry /proc/stat after transient failures; back off only after consecutive errors.
     private static volatile int cpuSource; // 0 unknown, 1 TV, 2 this app
+    private static volatile int sProcStatErrors;
+    private static volatile long sProcStatRetryAt;
     static int cpuSource(){return cpuSource;}
     static {WORKER.allowCoreThreadTimeOut(true);}
     private DockStats(){}
@@ -65,7 +71,11 @@ public final class DockStats {
         return view;
     }
     public static void onResume(Activity owner){if(owner==null)return;host(owner).resumed=true;refreshVisibility(owner);}
-    public static void onPause(Activity owner){if(owner==null)return;Host host=HOSTS.get(owner);if(host!=null){host.resumed=false;refreshVisibility(owner);}}
+    public static void onPause(Activity owner){
+        if(owner==null)return;
+        CrystalSoundEngine.stopAmbient(owner);
+        Host host=HOSTS.get(owner);if(host!=null){host.resumed=false;refreshVisibility(owner);}
+    }
     public static void setAmbient(Activity owner,boolean ambient){if(owner==null)return;host(owner).ambient=ambient;refreshVisibility(owner);}
     public static void refreshVisibility(Activity owner){Host host=HOSTS.get(owner);StatsView view=host==null?null:host.view.get();if(view!=null)view.reconcile();}
     public static void onDestroy(Activity owner){Host host=HOSTS.remove(owner);if(host!=null){StatsView view=host.view.get();if(view!=null)view.dispose();}}
@@ -141,8 +151,11 @@ public final class DockStats {
             if(!running||!eligible()){stop();return;}
             long now=SystemClock.uptimeMillis();boolean readCpu=now>=nextCpu,readRam=now>=nextRam;
             if(!readCpu&&!readRam){schedule();return;}
-            if(readCpu)nextCpu=now+CPU_INTERVAL;if(readRam)nextRam=now+RAM_INTERVAL;
-            try{pending=WORKER.submit(new Read(app,new WeakReference<>(this),generation,sampler,readCpu,readRam));}
+            try{
+                pending=WORKER.submit(new Read(app,new WeakReference<>(this),generation,sampler,readCpu,readRam));
+                if(readCpu)nextCpu=now+CPU_INTERVAL;
+                if(readRam)nextRam=now+RAM_INTERVAL;
+            }
             catch(RejectedExecutionException busy){MAIN.postDelayed(tick,CPU_INTERVAL);}
         }
         private void schedule(){if(running)MAIN.postDelayed(tick,Math.max(1,Math.min(nextCpu,nextRam)-SystemClock.uptimeMillis()));}
@@ -202,16 +215,24 @@ public final class DockStats {
         final ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();
         int cpu(){
             cpuWarmup=false;
-            if(cpuSource!=2){
+            long nowMs=SystemClock.uptimeMillis();
+            boolean trySystem=cpuSource!=2||(sProcStatRetryAt>0L&&nowMs>=sProcStatRetryAt);
+            if(trySystem){
                 try{
-                    long[] current=systemCpu();cpuSource=1;
+                    long[] current=systemCpu();
+                    sProcStatErrors=0;sProcStatRetryAt=0L;
+                    cpuSource=1;
                     cpuWarmup=total<0;
                     long elapsed=current[0]-total,rest=current[1]-idle;
                     int value=total<0||elapsed<=0||rest<0||rest>elapsed?-1:percent(elapsed-rest,elapsed);
                     total=current[0];idle=current[1];return value;
                 }catch(IOException|RuntimeException unavailable){
                     if(Thread.currentThread().isInterrupted())return -1;
-                    cpuSource=2;
+                    int errs=++sProcStatErrors;
+                    if(errs>=3){
+                        cpuSource=2;
+                        sProcStatRetryAt=nowMs+Math.min(300_000L,60_000L*(errs-2));
+                    }
                 }
             }
             try{

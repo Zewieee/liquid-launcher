@@ -18,6 +18,19 @@ public final class WallpaperTheme {
    focus=color(212,h,s*.68f,.35f);
    hairline=(accent&0x00ffffff)|0x24000000;
   }
+  @Override public boolean equals(Object o){
+   if(this==o)return true;
+   if(!(o instanceof Tone))return false;
+   Tone other=(Tone)o;
+   return accent==other.accent&&top==other.top&&middle==other.middle&&bottom==other.bottom
+    &&tile==other.tile&&focus==other.focus&&hairline==other.hairline&&hue==other.hue;
+  }
+  @Override public int hashCode(){
+   int h=accent;
+   h=31*h+top;h=31*h+middle;h=31*h+bottom;
+   h=31*h+tile;h=31*h+focus;h=31*h+hairline;
+   return 31*h+hue;
+  }
  }
  static float calibrateHue(float h){
   float norm=((h%360f)+360f)%360f;
@@ -90,7 +103,7 @@ public final class WallpaperTheme {
  static void apply(LinearLayout root,Tone tone,float density){
   if(root==null||tone==null)return;
   synchronized(APPLIED_TONES){
-   if(APPLIED_TONES.get(root)==tone)return;
+   if(tone.equals(APPLIED_TONES.get(root)))return;
    APPLIED_TONES.put(root,tone);
   }
   root.setBackground(glass(density,tone));tint(root,tone,density);
@@ -98,7 +111,7 @@ public final class WallpaperTheme {
  static void tint(View view,Tone tone,float d){
   Object tag=view.getTag();
   if(view instanceof ReferenceControlPanel.Ring){((ReferenceControlPanel.Ring)view).accent=tone.accent;view.invalidate();}
-  if("cc_reference_clock".equals(tag)||"cc_theme_accent".equals(tag)){((TextView)view).setTextColor(tone.accent);}
+  if(("cc_reference_clock".equals(tag)||"cc_theme_accent".equals(tag))&&view instanceof TextView){((TextView)view).setTextColor(tone.accent);}
   if(view.isFocusable()&&view.hasOnClickListeners()&&!"cc_reference_avatar".equals(tag)&&!"cc_reference_wallpaper".equals(tag))view.setBackground(states(d,tone));
   if("cc_reference_wallpaper".equals(tag)&&view instanceof FrameLayout){
    // Keep its clipping shape, but apply the material only in front of transparent images.

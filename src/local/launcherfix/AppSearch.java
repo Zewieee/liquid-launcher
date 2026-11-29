@@ -1,6 +1,5 @@
 package local.launcherfix;
 
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
@@ -30,7 +29,6 @@ import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowManager;
-import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
@@ -56,10 +54,14 @@ import java.util.concurrent.TimeUnit;
 public final class AppSearch {
     private static final Handler UI = new Handler(Looper.getMainLooper());
     private static final ThreadPoolExecutor WORK = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
-        new LinkedBlockingQueue<Runnable>(), task -> new Thread(() -> {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            task.run();
-        }, "launcher-app-search"));
+        new LinkedBlockingQueue<Runnable>(), task -> {
+            Thread t = new Thread(() -> {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                task.run();
+            }, "launcher-app-search");
+            t.setDaemon(true);
+            return t;
+        });
     private static WeakReference<Session> active = new WeakReference<>(null);
     static { WORK.allowCoreThreadTimeOut(true); }
     private AppSearch() {}
@@ -69,8 +71,8 @@ public final class AppSearch {
         Session old = active.get();
         if (old != null && old.dialog.isShowing()) return;
         Session session = new Session(activity);
-        active = new WeakReference<>(session);
         session.show();
+        active = new WeakReference<>(session);
     }
 
     public static boolean dismiss(Activity activity) {
@@ -84,7 +86,8 @@ public final class AppSearch {
 
     public static boolean dismissFromBack(Activity activity) {
         Session session = active.get();
-        if (session == null || session.owner != activity || session.closed) return false;
+        if (session == null || session.owner != activity || session.closed
+                || !session.dialog.isShowing() || PopupOptimizer.isClosing(session.dialog)) return false;
         CrystalSoundEngine.playClose(activity);
         PopupOptimizer.dismissAnimated(session.dialog, true);
         return true;
@@ -262,7 +265,10 @@ public final class AppSearch {
             text.setTextSize(size); text.setSingleLine(true); text.setEllipsize(TextUtils.TruncateAt.END); return text;
         }
         InputMethodManager keyboard() { return (InputMethodManager) owner.getSystemService(Context.INPUT_METHOD_SERVICE); }
-        void hideKeyboard() { keyboard().hideSoftInputFromWindow(input.getWindowToken(), 0); }
+        void hideKeyboard() {
+            InputMethodManager imm = keyboard();
+            if (imm != null && input.getWindowToken() != null) imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+        }
         void show() {
             dialog.show(); dialog.getWindow().setLayout(-1, -1); input.requestFocus();
             final Context app = owner.getApplicationContext();
@@ -300,7 +306,8 @@ public final class AppSearch {
                     if (!recentPinned.contains(app.component.getPackageName())) matches.add(app);
                 }
             } else {
-                for (App app : apps) if (SearchMatcher.matches(app.searchable, query)) matches.add(app);
+                String[] queryTerms = SearchMatcher.terms(query);
+                for (App app : apps) if (SearchMatcher.matchesTerms(app.searchable, queryTerms)) matches.add(app);
             }
             adapter.notifyDataSetChanged();
             String countLabel = matches.size() + (vi ? " ứng dụng" : matches.size() == 1 ? " app" : " apps");
@@ -313,8 +320,10 @@ public final class AppSearch {
             results.setSelection(0);
         }
         void focusResults() {
+            if (matches.isEmpty()) return;
             hideKeyboard();
-            if (!matches.isEmpty()) { results.requestFocus(); results.setSelection(0); }
+            results.requestFocus();
+            results.setSelection(0);
         }
         void launch(App app) {
             Intent intent = new Intent(Intent.ACTION_MAIN).setComponent(app.component)
@@ -323,8 +332,8 @@ public final class AppSearch {
             hideKeyboard();
             try {
                 launched = true;
-                RecentApps.record(owner, app.component.getPackageName());
                 owner.startActivity(intent);
+                RecentApps.record(owner, app.component.getPackageName());
                 close();
                 dialog.dismiss();
             }
@@ -342,8 +351,16 @@ public final class AppSearch {
             if (!launched && !lifecycleClose && !owner.isFinishing() && !owner.isDestroyed()) {
                 owner.onUserInteraction();
                 CrystalSoundEngine.scheduleAmbientCheck(owner);
-                View previous = origin.get();
-                if (!launched && owner.hasWindowFocus() && previous != null && previous.isAttachedToWindow()) previous.requestFocus();
+                final View previous = origin.get();
+                final View host = previous != null && previous.isAttachedToWindow()
+                    ? previous
+                    : (owner.getWindow() != null ? owner.getWindow().getDecorView() : null);
+                if (host != null) {
+                    host.post(() -> {
+                        if (owner.isFinishing() || owner.isDestroyed()) return;
+                        if (previous != null && previous.isAttachedToWindow()) previous.requestFocus();
+                    });
+                }
             }
         }
         final class Rows extends BaseAdapter {

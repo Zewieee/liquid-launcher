@@ -22,7 +22,11 @@ public final class CollectionDialog {
     private static final Source DEFAULT_SOURCE=WallpaperCollectionHelper::scanCollections;
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     static final ThreadPoolExecutor WORKER=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,
-        new LinkedBlockingQueue<Runnable>(),task->new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);task.run();},"wallpaper-collections"));
+        new LinkedBlockingQueue<Runnable>(),task->{
+            Thread t=new Thread(()->{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);task.run();},"wallpaper-collections");
+            t.setDaemon(true);
+            return t;
+        });
     static {WORKER.allowCoreThreadTimeOut(true);}
     private static WeakReference<CollectionDialog> active=new WeakReference<>(null);
     private final Activity activity;
@@ -80,12 +84,18 @@ public final class CollectionDialog {
         if(activity==null||activity.isFinishing()||activity.isDestroyed())return;
         CollectionDialog previous=active.get();
         if(previous!=null&&previous.activity==activity&&previous.dialog.isShowing())return;
-        if(previous!=null)previous.dialog.dismiss();
+        if(previous!=null){
+            previous.restoreFocus=false;
+            previous.dispose();
+            if(!previous.activity.isDestroyed()){
+                try{PopupOptimizer.dismissImmediate(previous.dialog,false);}catch(RuntimeException ignored){}
+            }
+        }
         CollectionDialog picker=new CollectionDialog(activity,parent,returnTo,DEFAULT_SOURCE);picker.open();
     }
     public static Dialog getActiveDialog(){CollectionDialog picker=active.get();return picker==null?null:picker.dialog;}
-    public static boolean dismissForActivity(Activity activity){CollectionDialog picker=active.get();if(picker==null||picker.activity!=activity)return false;picker.dispose();PopupOptimizer.dismissImmediate(picker.dialog,false);return true;}
-    public static boolean dismissFromBack(Activity activity){CollectionDialog picker=active.get();if(picker==null||picker.activity!=activity||picker.closed)return false;CrystalSoundEngine.playClose(activity);PopupOptimizer.dismissAnimated(picker.dialog,true);return true;}
+    public static boolean dismissForActivity(Activity activity){CollectionDialog picker=active.get();if(picker==null||picker.activity!=activity)return false;picker.restoreFocus=false;picker.dispose();PopupOptimizer.dismissImmediate(picker.dialog,false);return true;}
+    public static boolean dismissFromBack(Activity activity){CollectionDialog picker=active.get();if(picker==null||picker.activity!=activity||picker.closed||!picker.dialog.isShowing()||PopupOptimizer.isClosing(picker.dialog))return false;CrystalSoundEngine.playClose(activity);PopupOptimizer.dismissAnimated(picker.dialog,true);return true;}
     private void open(){
         active=new WeakReference<>(this);dialog.show();
         Window window=dialog.getWindow();if(window!=null)window.setLayout(-1,-1);
@@ -105,9 +115,9 @@ public final class CollectionDialog {
         cancelPending();int token=generation;scanning=true;status.setText(vi?"Đang quét…":"Scanning…");rescan.setAlpha(.55f);
         WeakReference<CollectionDialog> owner=new WeakReference<>(this);Context app=activity.getApplicationContext();Source loader=source;
         pending=WORKER.submit(()->{
-            List<WallpaperCollectionHelper.Collection> result=null;Exception failure=null;
-            try{result=loader.load(app,force);}catch(Exception error){failure=error;}
-            final List<WallpaperCollectionHelper.Collection> output=result==null?Collections.emptyList():new ArrayList<>(result);final Exception problem=failure;
+            List<WallpaperCollectionHelper.Collection> result=null;Throwable failure=null;
+            try{result=loader.load(app,force);}catch(Throwable error){failure=error;}
+            final List<WallpaperCollectionHelper.Collection> output=result==null?Collections.emptyList():new ArrayList<>(result);final Throwable problem=failure;
             MAIN.post(()->{CollectionDialog picker=owner.get();if(picker==null||!picker.live()||picker.generation!=token)return;
                 picker.scanning=false;picker.pending=null;picker.rescan.setAlpha(1);
                 if(problem!=null){android.util.Log.w("TvHome.Collections","Collection scan failed",problem);picker.status.setText(picker.vi?"Không tải được. Hãy quét lại.":"Could not load. Try Rescan.");if(picker.rows.isEmpty())picker.message(picker.vi?"Chưa tải được bộ sưu tập":"Collections unavailable");}
@@ -148,17 +158,21 @@ public final class CollectionDialog {
         rescan.setNextFocusLeftId(rescan.getId());rescan.setNextFocusRightId(close.getId());close.setNextFocusLeftId(rescan.getId());close.setNextFocusRightId(close.getId());rescan.setNextFocusDownId(rescan.getId());close.setNextFocusDownId(close.getId());
     }
     private void select(WallpaperCollectionHelper.Collection collection){
-        cancelPending();applying=true;scanning=false;int token=generation;rescan.setEnabled(false);status.setText(vi?"Đang chọn…":"Selecting…");
+        if(collection==null||collection.files==null){
+            status.setText(vi?"Thư mục không còn hình nền. Hãy quét lại.":"No wallpapers remain. Try Rescan.");
+            return;
+        }
+        cancelPending();applying=true;scanning=false;int token=generation;rescan.setAlpha(1f);rescan.setEnabled(false);status.setText(vi?"Đang chọn…":"Selecting…");
         WeakReference<CollectionDialog> owner=new WeakReference<>(this);
         ArrayList<File> input=new ArrayList<>(collection.files);
         pending=WORKER.submit(()->{
-            ArrayList<File> files=new ArrayList<>();String prepared=null;RuntimeException failure=null;
-            try{for(File file:input){if(Thread.currentThread().isInterrupted())return;if(WallpaperCollectionHelper.IMAGE_FILTER.accept(file))files.add(file);}
+            ArrayList<File> files=new ArrayList<>();String prepared=null;Throwable failure=null;
+            try{for(File file:input){if(Thread.currentThread().isInterrupted())return;if(file!=null&&WallpaperCollectionHelper.IMAGE_FILTER.accept(file))files.add(file);}
                 files.sort(Comparator.comparing(File::getAbsolutePath));prepared=WallpaperCollectionHelper.computeSignature(files);
-            }catch(RuntimeException error){failure=error;}
-            final String signature=prepared;final RuntimeException problem=failure;
+            }catch(Throwable error){failure=error;}
+            final String signature=prepared;final Throwable problem=failure;
             MAIN.post(()->{CollectionDialog picker=owner.get();if(picker==null||!picker.live()||picker.generation!=token)return;
-                picker.pending=null;picker.applying=false;picker.rescan.setEnabled(true);
+                picker.pending=null;picker.applying=false;picker.rescan.setEnabled(true);picker.rescan.setAlpha(1f);
                 if(problem!=null){android.util.Log.w("TvHome.Collections","Collection selection failed",problem);picker.status.setText(picker.vi?"Không đọc được hình nền. Hãy quét lại.":"Could not read wallpapers. Try Rescan.");return;}
                 if(files.isEmpty()){picker.status.setText(picker.vi?"Thư mục không còn hình nền. Hãy quét lại.":"No wallpapers remain. Try Rescan.");return;}
                 WallpaperCollectionHelper.applyCollectionSnapshot(picker.activity,collection,files,signature,true);
@@ -175,9 +189,14 @@ public final class CollectionDialog {
     private TextView text(String value,float size,boolean medium,int color){TextView text=new TextView(activity);text.setText(value);text.setTextSize(size);text.setTextColor(color);text.setTypeface(font(medium));text.setSingleLine();text.setEllipsize(TextUtils.TruncateAt.END);text.setIncludeFontPadding(false);ClearGlass.shadow(text,density);FontChoice.apply(text);return text;}
     private TextView button(String label,String tag){TextView button=text(label,13,true,0xffffffff);button.setGravity(Gravity.CENTER);button.setId(View.generateViewId());button.setTag(tag);button.setFocusable(true);button.setClickable(true);button.setBackground(new ClearGlass.Plate(dp(24),density,-1));return button;}
     static final class FolderIcon extends Drawable {
-        final Paint paint=new Paint(3);final float density;final int size;
+        final Paint paint=new Paint(3);final Path path=new Path();final float density;final int size;
         FolderIcon(float density,int sizeDp){this.density=density;size=Math.round(sizeDp*density);paint.setColor(0xffffffff);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.8f*density);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);}
-        public void draw(Canvas canvas){android.graphics.Rect bounds=getBounds();float width=Math.max(0,Math.min(Math.min(bounds.width(),bounds.height()),28*density)-paint.getStrokeWidth()),height=width*.72f,x=bounds.exactCenterX()-width/2,y=bounds.exactCenterY()-height/2;Path path=new Path();path.moveTo(x,y+height*.2f);path.lineTo(x,y);path.lineTo(x+width*.38f,y);path.lineTo(x+width*.52f,y+height*.2f);path.lineTo(x+width,y+height*.2f);path.lineTo(x+width,y+height);path.lineTo(x,y+height);path.close();canvas.drawPath(path,paint);}
+        @Override protected void onBoundsChange(android.graphics.Rect bounds){
+            super.onBoundsChange(bounds);
+            float width=Math.max(0,Math.min(Math.min(bounds.width(),bounds.height()),28*density)-paint.getStrokeWidth()),height=width*.72f,x=bounds.exactCenterX()-width/2,y=bounds.exactCenterY()-height/2;
+            path.reset();path.moveTo(x,y+height*.2f);path.lineTo(x,y);path.lineTo(x+width*.38f,y);path.lineTo(x+width*.52f,y+height*.2f);path.lineTo(x+width,y+height*.2f);path.lineTo(x+width,y+height);path.lineTo(x,y+height);path.close();
+        }
+        public void draw(Canvas canvas){if(!path.isEmpty())canvas.drawPath(path,paint);}
         public int getIntrinsicWidth(){return size;}public int getIntrinsicHeight(){return size;}
         public void setAlpha(int alpha){paint.setAlpha(alpha);invalidateSelf();}public void setColorFilter(ColorFilter filter){paint.setColorFilter(filter);invalidateSelf();}public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
     }

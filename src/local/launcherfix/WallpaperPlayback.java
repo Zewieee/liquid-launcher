@@ -35,10 +35,13 @@ public final class WallpaperPlayback {
                 player.image.setVisibility(View.VISIBLE);
                 player.preferences.edit().putString("image", fallback.getName())
                     .putLong("changed", System.currentTimeMillis()).apply();
+            } else {
+                player.enabled = false;
             }
         }
         if (removed) WallpaperLoads.invalidate(player);
         if (none || player.files.isEmpty()) {
+            if (none) player.enabled = false;
             if (LiveWallpaperPicker.isEnabled(context)) LiveWallpaperPicker.selectImage(context);
             LiveWallpaper.imageFilesChanged(player);
             return true;

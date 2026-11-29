@@ -97,19 +97,28 @@ public final class WallpaperImportPicker {
     private final Application.ActivityLifecycleCallbacks lifecycle = new Application.ActivityLifecycleCallbacks() {
         @Override public void onActivityStopped(Activity owner) {
             if (owner == activity && !closed && !permissionPending) {
-                LiveWallpaper.cancelVideoPick(activity);
+                LiveWallpaper.cancelVideoPick(activity, false);
                 dismissForActivity(activity);
             }
         }
         @Override public void onActivityDestroyed(Activity owner) {
-            if (owner == activity && !closed) {
-                LiveWallpaper.cancelVideoPick(activity);
-                dismissForActivity(activity);
+            if (owner == activity) {
+                permissionPending = false;
+                if (!closed) {
+                    LiveWallpaper.cancelVideoPick(activity, false);
+                    dismissForActivity(activity);
+                }
             }
         }
         @Override public void onActivityCreated(Activity a, Bundle b) {}
         @Override public void onActivityStarted(Activity a) {}
-        @Override public void onActivityResumed(Activity a) {}
+        @Override public void onActivityResumed(Activity a) {
+            if (a == activity && permissionPending && !closed) {
+                MAIN.post(() -> {
+                    if (!closed && permissionPending) permissionPending = false;
+                });
+            }
+        }
         @Override public void onActivityPaused(Activity a) {}
         @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
     };
@@ -270,7 +279,7 @@ public final class WallpaperImportPicker {
     }
     private void dispose() {
         if (closed) return;
-        closed = true; listener = null; cancelWork(); worker.shutdownNow();
+        closed = true; permissionPending = false; listener = null; cancelWork(); worker.shutdownNow();
         activity.getApplication().unregisterActivityLifecycleCallbacks(lifecycle);
         if (foldersDialog != null) { foldersDialog.setOnDismissListener(null); foldersDialog.dismiss(); foldersDialog = null; }
         Fragment permission = activity.getFragmentManager().findFragmentByTag(PERMISSION_TAG);
@@ -482,15 +491,16 @@ public final class WallpaperImportPicker {
         body.addView(text(vi ? "Thư mục" : "Folders", 18, 0xffffffff), new LinearLayout.LayoutParams(-1, dp(36)));
         ScrollView scroll = new ScrollView(activity); scroll.setVerticalScrollBarEnabled(false); LinearLayout rows = column(); scroll.addView(rows);
         LinkedHashMap<String, String> names = new LinkedHashMap<>(); names.put("", vi ? "Mọi thư mục" : "All folders");
-        for (WallpaperGallery.Entry item : all) names.put(item.folderKey, folderLabel(item));
+        for (WallpaperGallery.Entry item : all) names.put(item.folderKey == null ? "" : item.folderKey, folderLabel(item));
         ArrayList<View> options = new ArrayList<>(); View current = null;
         for (java.util.Map.Entry<String, String> item : names.entrySet()) {
-            final String id = item.getKey(), label = item.getValue();
-            TextView option = button((id.equals(folderKey) ? "✓  " : "") + label, "gallery_folder:" + id);
+            final String id = item.getKey() == null ? "" : item.getKey(), label = item.getValue();
+            boolean isSelected = java.util.Objects.equals(id, folderKey);
+            TextView option = button((isSelected ? "✓  " : "") + label, "gallery_folder:" + id);
             option.setGravity(Gravity.CENTER_VERTICAL | Gravity.START); option.setPadding(dp(14), 0, dp(14), 0);
             option.setOnClickListener(v -> { folderKey = id; folders.setText(label + " ▾"); showGallery(false); PopupOptimizer.dismissAnimated(picker, false); });
             LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(-1, dp(48)); op.bottomMargin = dp(6); rows.addView(option, op); options.add(option);
-            if (id.equals(folderKey)) current = option;
+            if (isSelected) current = option;
         }
         for (int i = 0; i < options.size(); i++) { View option = options.get(i); option.setNextFocusUpId(options.get(Math.max(0, i - 1)).getId()); option.setNextFocusDownId(options.get(Math.min(options.size() - 1, i + 1)).getId()); }
         body.addView(scroll, new LinearLayout.LayoutParams(-1, Math.min(dp(294), names.size() * dp(54))));
@@ -584,13 +594,14 @@ public final class WallpaperImportPicker {
     }
     private static final class GalleryIcon extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
         private final float density;
         GalleryIcon(float density) { this.density = density; paint.setColor(0xb3ffffff); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(1.5f * density); paint.setStrokeJoin(Paint.Join.ROUND); }
         @Override public void draw(Canvas canvas) {
             float size = Math.min(Math.min(getBounds().width(), getBounds().height()), 27 * density), x = getBounds().exactCenterX() - size / 2, y = getBounds().exactCenterY() - size / 2;
             canvas.drawRoundRect(x + size * .1f, y + size * .15f, x + size * .9f, y + size * .85f, size * .1f, size * .1f, paint);
             canvas.drawCircle(x + size * .34f, y + size * .37f, size * .08f, paint);
-            Path path = new Path(); path.moveTo(x + size * .13f, y + size * .72f); path.lineTo(x + size * .4f, y + size * .49f); path.lineTo(x + size * .58f, y + size * .65f); path.lineTo(x + size * .73f, y + size * .5f); path.lineTo(x + size * .88f, y + size * .66f); canvas.drawPath(path, paint);
+            path.rewind(); path.moveTo(x + size * .13f, y + size * .72f); path.lineTo(x + size * .4f, y + size * .49f); path.lineTo(x + size * .58f, y + size * .65f); path.lineTo(x + size * .73f, y + size * .5f); path.lineTo(x + size * .88f, y + size * .66f); canvas.drawPath(path, paint);
         }
         @Override public int getIntrinsicWidth() { return Math.round(27 * density); }
         @Override public int getIntrinsicHeight() { return getIntrinsicWidth(); }

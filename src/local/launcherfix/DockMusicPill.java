@@ -71,6 +71,9 @@ final class DockMusicPill extends LinearLayout {
     private boolean playing;
     private boolean disposed;
     private Bitmap lastBitmap;
+    private Bitmap lastToneBitmap;
+    private int lastToneGen = -1;
+    private WallpaperTheme.Tone lastSampledTone;
     private volatile Snapshot snapshot;
     private String pendingPrefetchKey = "";
     private SpotifyMetadata.Response pendingPrefetchResponse;
@@ -153,11 +156,27 @@ final class DockMusicPill extends LinearLayout {
             if (hasTrack && !response.source.isEmpty() && response.playback.playing()) {
                 RecentApps.record(owner, response.source);
             }
-            WallpaperTheme.Tone tone = hasTrack && response.art != null && !response.art.isRecycled()
-                ? WallpaperTheme.sample(response.art) : null;
+            Bitmap art = hasTrack && response.art != null && !response.art.isRecycled() ? response.art : null;
+            WallpaperTheme.Tone tone;
+            if (art != null) {
+                int gen = art.getGenerationId();
+                if (art == lastToneBitmap && gen == lastToneGen) {
+                    tone = lastSampledTone;
+                } else {
+                    tone = WallpaperTheme.sample(art);
+                    lastToneBitmap = art;
+                    lastToneGen = gen;
+                    lastSampledTone = tone;
+                }
+            } else {
+                tone = null;
+                lastToneBitmap = null;
+                lastToneGen = -1;
+                lastSampledTone = null;
+            }
             snapshot = connected && response != null ? new Snapshot(response, true, tone) : null;
             String seed = hasTrack ? (response.revision.isEmpty() ? response.title : response.revision) : "";
-            updateState(hasTrack, hasTrack ? response.title : "", hasTrack ? response.art : null,
+            updateState(hasTrack, hasTrack ? response.title : "", art,
                 hasTrack && response.playback.playing(), tone, seed, artSize);
             updatePrefetch(hasTrack ? response : null);
         }, 4000L, maxThumbPx);
@@ -253,7 +272,7 @@ final class DockMusicPill extends LinearLayout {
     private boolean shouldRun() {
         Activity a = ownerRef.get();
         return !disposed && a != null && !a.isFinishing() && !a.isDestroyed()
-            && isAttachedToWindow() && hasWindowFocus() && getVisibility() == VISIBLE
+            && isAttachedToWindow() && hasWindowFocus() && isShown()
             && !CrystalSoundEngine.isAmbientActive();
     }
 
@@ -300,8 +319,6 @@ final class DockMusicPill extends LinearLayout {
         if (shouldRun()) {
             metadata.start();
             eqView.setState(playing, canAnimateEq());
-            Snapshot current = snapshot;
-            if (current != null && current.connected) updatePrefetch(current.response);
         } else {
             cancelPrefetch();
             metadata.stop();
@@ -342,6 +359,9 @@ final class DockMusicPill extends LinearLayout {
         eqView.setState(false, false);
         metadata.close();
         lastBitmap = null;
+        lastToneBitmap = null;
+        lastToneGen = -1;
+        lastSampledTone = null;
         snapshot = null;
     }
 

@@ -266,19 +266,35 @@ final class MusicBackdropView extends View {
             requestSeq.incrementAndGet();
             pendingGen = -1;
             recycleDeferred();
-            sourceRevision = safeRev;
-            sourceFullRes = true;
-            if (art != null && !art.isRecycled()) {
-                sourceArt = art;
-                sourceGen = art.getGenerationId();
-                sourceW = art.getWidth();
-                sourceH = art.getHeight();
+            boolean sameFullSource = safeRev.equals(sourceRevision) && sourceFullRes
+                && sourceArt != null && !sourceArt.isRecycled();
+            if (!sameFullSource || fullRes) {
+                sourceRevision = safeRev;
+                sourceFullRes = fullRes;
+                if (art != null && !art.isRecycled()) {
+                    sourceArt = art;
+                    sourceGen = art.getGenerationId();
+                    sourceW = art.getWidth();
+                    sourceH = art.getHeight();
+                } else if (!sameFullSource) {
+                    sourceArt = null;
+                    sourceGen = -1;
+                    sourceW = sourceH = -1;
+                }
             }
             if (composed != cached) {
-                composedRevision = safeRev;
-                composedFullRes = true;
-                composedGen = sourceGen;
-                commitComposed(cached, allowCrossfade && (composed != null || hasDrawnIdle));
+                boolean shouldFade = allowCrossfade && (composed != null || hasDrawnIdle);
+                if (entranceActive && composed != null && !composed.isRecycled()) {
+                    deferredComposed = cached;
+                    deferredRevision = safeRev;
+                    deferredFullRes = true;
+                    deferredAnimate = shouldFade;
+                } else {
+                    composedRevision = safeRev;
+                    composedFullRes = true;
+                    composedGen = sourceGen;
+                    commitComposed(cached, shouldFade);
+                }
             }
             return;
         }
@@ -342,9 +358,10 @@ final class MusicBackdropView extends View {
     }
 
     private void cancelCrossfade() {
-        if (crossfadeAnimator != null) {
-            crossfadeAnimator.cancel();
-            crossfadeAnimator = null;
+        ValueAnimator oldAnim = crossfadeAnimator;
+        crossfadeAnimator = null;
+        if (oldAnim != null) {
+            oldAnim.cancel();
         }
         crossfadeAlpha = 1f;
         fadingFromIdle = false;
@@ -356,14 +373,16 @@ final class MusicBackdropView extends View {
     }
 
     private void startCrossfade(long durationMs) {
-        if (crossfadeAnimator != null) crossfadeAnimator.cancel();
+        ValueAnimator oldAnim = crossfadeAnimator;
         crossfadeAlpha = 0f;
         ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
         anim.setDuration(durationMs);
         anim.setInterpolator(SILKY_CROSSFADE);
         anim.addUpdateListener(a -> {
-            crossfadeAlpha = (Float) a.getAnimatedValue();
-            invalidate();
+            if (crossfadeAnimator == a) {
+                crossfadeAlpha = (Float) a.getAnimatedValue();
+                invalidate();
+            }
         });
         anim.addListener(new AnimatorListenerAdapter() {
             @Override
@@ -382,6 +401,7 @@ final class MusicBackdropView extends View {
             }
         });
         crossfadeAnimator = anim;
+        if (oldAnim != null) oldAnim.cancel();
         anim.start();
     }
 
@@ -443,6 +463,7 @@ final class MusicBackdropView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        recycleDeferred();
         cancelCrossfade();
         scheduleComposeIfReady();
     }
@@ -561,7 +582,13 @@ final class MusicBackdropView extends View {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
         if ((sourceArt == null || sourceArt.isRecycled()) && (composed == null || composed.isRecycled())) {
-            cancelCrossfade();
+            if (crossfadeAnimator != null || previousComposed != null || fadingFromIdle) {
+                post(() -> {
+                    if ((sourceArt == null || sourceArt.isRecycled()) && (composed == null || composed.isRecycled())) {
+                        cancelCrossfade();
+                    }
+                });
+            }
             hasDrawnIdle = true;
             drawIdleGlass(canvas, w, h);
             return;
@@ -681,33 +708,40 @@ final class MusicBackdropView extends View {
 
     private static Bitmap buildAtmosphereOffThread(Bitmap art, float[] outDomHsv, Paint dstInPaint) {
         if (art == null || art.isRecycled()) return null;
-        Bitmap small = Bitmap.createBitmap(ATMO_W, ATMO_H, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(small);
-        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
-        int aw = art.getWidth(), ah = art.getHeight();
-        if (aw < 1 || ah < 1) {
-            small.recycle();
-            return null;
-        }
-        c.drawBitmap(art, new Rect(0, 0, aw, ah), new Rect(0, 0, ATMO_W, ATMO_H), p);
-
-        Bitmap rightSample = Bitmap.createBitmap(ATMO_W, ATMO_H, Bitmap.Config.ARGB_8888);
+        Bitmap small = null;
+        boolean returned = false;
         try {
-            Canvas rc = new Canvas(rightSample);
-            int srcLeft = Math.max(0, Math.round(aw * 0.38f));
-            rc.drawBitmap(art, new Rect(srcLeft, 0, aw, ah), new Rect(0, 0, ATMO_W, ATMO_H), p);
-            dstInPaint.setShader(new LinearGradient(ATMO_W * 0.22f, 0f, ATMO_W * 0.78f, 0f,
-                new int[]{0x00ffffff, 0x38ffffff, 0x88ffffff, 0xd0ffffff, 0xf0ffffff},
-                new float[]{0f, 0.25f, 0.52f, 0.78f, 1f}, Shader.TileMode.CLAMP));
-            rc.drawRect(0f, 0f, ATMO_W, ATMO_H, dstInPaint);
-            dstInPaint.setShader(null);
-            c.drawBitmap(rightSample, 0f, 0f, p);
-        } finally {
-            rightSample.recycle();
-        }
+            small = Bitmap.createBitmap(ATMO_W, ATMO_H, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(small);
+            Paint p = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+            int aw = art.getWidth(), ah = art.getHeight();
+            if (aw < 1 || ah < 1) return null;
+            c.drawBitmap(art, new Rect(0, 0, aw, ah), new Rect(0, 0, ATMO_W, ATMO_H), p);
 
-        boxBlurAndToneMapWorker(small, 21, 3, outDomHsv);
-        return small;
+            Bitmap rightSample = Bitmap.createBitmap(ATMO_W, ATMO_H, Bitmap.Config.ARGB_8888);
+            try {
+                Canvas rc = new Canvas(rightSample);
+                int srcLeft = Math.max(0, Math.round(aw * 0.38f));
+                rc.drawBitmap(art, new Rect(srcLeft, 0, aw, ah), new Rect(0, 0, ATMO_W, ATMO_H), p);
+                dstInPaint.setShader(new LinearGradient(ATMO_W * 0.22f, 0f, ATMO_W * 0.78f, 0f,
+                    new int[]{0x00ffffff, 0x38ffffff, 0x88ffffff, 0xd0ffffff, 0xf0ffffff},
+                    new float[]{0f, 0.25f, 0.52f, 0.78f, 1f}, Shader.TileMode.CLAMP));
+                rc.drawRect(0f, 0f, ATMO_W, ATMO_H, dstInPaint);
+                dstInPaint.setShader(null);
+                c.drawBitmap(rightSample, 0f, 0f, p);
+            } finally {
+                dstInPaint.setShader(null);
+                rightSample.recycle();
+            }
+
+            boxBlurAndToneMapWorker(small, 21, 3, outDomHsv);
+            returned = true;
+            return small;
+        } finally {
+            if (!returned && small != null && !small.isRecycled()) {
+                small.recycle();
+            }
+        }
     }
 
     /** Runs strictly on WORKER (or isolated test with local buffers): zero per-call heap allocations. */
@@ -899,7 +933,8 @@ final class MusicBackdropView extends View {
     private void drawIdleGlass(Canvas canvas, int w, int h) {
         WallpaperTheme.Tone t = tone != null ? tone : WallpaperTheme.sample(null);
         float cx = w * 0.28f, cy = h * 0.42f, rad = Math.max(1f, Math.min(w, h) * 0.58f);
-        if (cachedIdleW != w || cachedIdleH != h || cachedIdleTone != t
+        if (cachedIdleW != w || cachedIdleH != h || cachedIdleTone == null
+                || cachedIdleTone.hue != t.hue || cachedIdleTone.accent != t.accent
                 || cachedIdleLinear == null || cachedIdleRadial == null || cachedIdleSheen == null) {
             cachedIdleW = w;
             cachedIdleH = h;

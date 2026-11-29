@@ -17,35 +17,45 @@ import org.json.JSONObject;
 final class LyricChoiceStore {
     static final class Choice {
         final String provider, extId, extKey;
-        final long id;
-        private Choice(String provider, long id, String extId, String extKey) {
+        final long id, duration;
+        private Choice(String provider, long id, String extId, String extKey, long duration) {
             this.provider = provider;
             this.id = id;
             this.extId = extId;
             this.extKey = extKey;
+            this.duration = Math.max(0L, duration);
         }
         String key() {
             return provider + ":" + (id > 0 ? Long.toString(id) : extId);
         }
         static Choice lrclib(long id) {
-            return id > 0 ? new Choice("LRCLIB", id, "", "") : null;
+            return lrclib(id, 0L);
+        }
+        static Choice lrclib(long id, long duration) {
+            return id > 0 ? new Choice("LRCLIB", id, "", "", duration) : null;
         }
         static Choice lrcRed(String isrc) {
+            return lrcRed(isrc, 0L);
+        }
+        static Choice lrcRed(String isrc, long duration) {
             if (isrc == null) return null;
             String clean = isrc.trim().toUpperCase(Locale.ROOT);
-            return ExtraLyricSources.validIsrc(clean) ? new Choice("LrcRed", 0L, clean, "") : null;
+            return ExtraLyricSources.validIsrc(clean) ? new Choice("LrcRed", 0L, clean, "", duration) : null;
         }
         static Choice kugou(String id, String accessKey) {
+            return kugou(id, accessKey, 0L);
+        }
+        static Choice kugou(String id, String accessKey, long duration) {
             if (id == null || accessKey == null) return null;
             String cid = id.trim(), key = accessKey.trim();
             return !ExtraLyricSources.kugouDownloadUrl(cid, key).isEmpty()
-                ? new Choice("KuGou", 0L, cid, key) : null;
+                ? new Choice("KuGou", 0L, cid, key, duration) : null;
         }
         static Choice fromCandidate(LyricCandidates.Candidate c) {
             if (c == null) return null;
-            if ("LrcRed".equals(c.provider)) return lrcRed(c.extId);
-            if ("KuGou".equals(c.provider)) return kugou(c.extId, c.extKey);
-            return lrclib(c.id);
+            if ("LrcRed".equals(c.provider)) return lrcRed(c.extId, c.duration);
+            if ("KuGou".equals(c.provider)) return kugou(c.extId, c.extKey, c.duration);
+            return lrclib(c.id, c.duration);
         }
     }
 
@@ -124,8 +134,7 @@ final class LyricChoiceStore {
         MAP.clear();
         loaded = true;
         if (context != null) {
-            context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().remove(KEY_ITEMS).commit();
+            prefs(context).edit().remove(KEY_ITEMS).commit();
         }
     }
 
@@ -133,6 +142,11 @@ final class LyricChoiceStore {
         MAP.clear();
         loaded = false;
         if (context != null) ensureLoaded(context);
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        Context app = context.getApplicationContext();
+        return (app != null ? app : context).getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
     private static boolean clearNearLocked(String title, String artist, long durationMs) {
@@ -149,7 +163,7 @@ final class LyricChoiceStore {
         if (loaded) return;
         loaded = true;
         try {
-            SharedPreferences sp = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            SharedPreferences sp = prefs(context);
             String raw = sp.getString(KEY_ITEMS, "");
             if (raw == null || raw.isEmpty()) return;
             JSONArray arr = new JSONArray(raw);
@@ -157,16 +171,18 @@ final class LyricChoiceStore {
             for (int i = 0; i < limit; i++) {
                 JSONObject item = arr.optJSONObject(i);
                 if (item == null) continue;
-                String k = item.optString("k", "");
+                String k = item.isNull("k") ? "" : item.optString("k", "");
                 if (k.isEmpty() || k.length() > 540) continue;
-                String provider = item.optString("p", "LRCLIB");
+                String provider = item.isNull("p") ? "LRCLIB" : item.optString("p", "LRCLIB");
+                long candDur = Math.max(0L, item.optLong("d", 0L));
                 Choice parsed;
                 if ("LrcRed".equals(provider)) {
-                    parsed = Choice.lrcRed(item.optString("e", ""));
+                    parsed = Choice.lrcRed(item.isNull("e") ? "" : item.optString("e", ""), candDur);
                 } else if ("KuGou".equals(provider)) {
-                    parsed = Choice.kugou(item.optString("e", ""), item.optString("x", ""));
+                    parsed = Choice.kugou(item.isNull("e") ? "" : item.optString("e", ""),
+                        item.isNull("x") ? "" : item.optString("x", ""), candDur);
                 } else {
-                    parsed = Choice.lrclib(item.optLong("id", 0L));
+                    parsed = Choice.lrclib(item.optLong("id", 0L), candDur);
                 }
                 if (parsed != null) MAP.put(k, parsed);
             }
@@ -187,10 +203,10 @@ final class LyricChoiceStore {
                     obj.put("p", c.provider).put("e", c.extId);
                     if (!c.extKey.isEmpty()) obj.put("x", c.extKey);
                 }
+                if (c.duration > 0L) obj.put("d", c.duration);
                 arr.put(obj);
             }
-            context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putString(KEY_ITEMS, arr.toString()).apply();
+            prefs(context).edit().putString(KEY_ITEMS, arr.toString()).apply();
         } catch (Exception ignored) {}
     }
 }

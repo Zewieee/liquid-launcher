@@ -29,6 +29,8 @@ public final class FolderOrder {
     public static Result expand(List<String> visible,int visibleDocked,List<String> prior,
             Map<String,? extends Collection<String>> membersByFolderKey) {
         LinkedHashSet<String> expanded=new LinkedHashSet<>();
+        HashSet<String> visibleSet=new HashSet<>();
+        for(String v:visible)if(v!=null&&!v.isEmpty())visibleSet.add(v);
         int docked=0,boundary=Math.min(Math.max(0,visibleDocked),visible.size());
         for(int i=0;i<visible.size();i++) {
             String key=visible.get(i);
@@ -38,7 +40,7 @@ public final class FolderOrder {
                 if(members!=null&&!members.isEmpty()) {
                     HashSet<String> packages=new HashSet<>(members);
                     for(String old:prior) {
-                        if(old!=null&&!membersByFolderKey.containsKey(old)&&packages.contains(packageName(old)))expanded.add(old);
+                        if(old!=null&&!visibleSet.contains(old)&&!membersByFolderKey.containsKey(old)&&packages.contains(packageName(old)))expanded.add(old);
                     }
                 }
             }

@@ -85,7 +85,7 @@ public final class MiniPlayer {
     public static boolean dismiss(Activity owner) { return dismiss(owner, true); }
     public static boolean dismissFromBack(Activity owner) {
         Session session = active.get();
-        if (session == null || session.owner != owner || session.closed) return false;
+        if (session == null || session.owner != owner || session.closed || session.closing) return false;
         CrystalSoundEngine.playClose(owner);
         session.dismissAnimated();
         return true;
@@ -161,6 +161,7 @@ public final class MiniPlayer {
         WallpaperTheme.Tone baseTone;
         WallpaperTheme.Tone activeTone;
         SpotifyMetadata.Response currentMedia;
+        String activeSourcePackage = "";
         Dialog sourceDialog, lyricPicker, accessDialog, offsetDialog;
         LyricCandidates candidateSearch;
         String lyricPickerKey = "";
@@ -177,6 +178,8 @@ public final class MiniPlayer {
         MusicPlayback playback = MusicPlayback.UNKNOWN;
         boolean commandPending;
         boolean motionReported;
+        boolean mainFocused;
+        boolean offsetFocused;
         boolean focusedWindow;
         boolean entranceActive;
         boolean hudAwake = true;
@@ -197,22 +200,17 @@ public final class MiniPlayer {
                 @Override
                 public void onWindowFocusChanged(boolean focused) {
                     super.onWindowFocusChanged(focused);
+                    mainFocused = focused && !closed && !closing;
                     if (!focused) {
                         resetPresses();
-                        resetLyricMotion();
+                        if (!offsetFocused) resetLyricMotion();
                         clock.removeCallbacks(restHudTask);
                     }
                     boolean live = !closed && !closing;
-                    if (metadata != null && live) { if (focused) metadata.start(); else metadata.stop(); }
-                    if (lyrics != null && live) { if (focused) lyrics.start(); else lyrics.stop(); }
-                    focusedWindow = focused;
-                    clock.removeCallbacks(clockTick);
-                    if (rubyStage != null) rubyStage.removeCallbacks(clockTick);
-                    syncVisualizerState();
-                    if (timeline != null && live && focused) {
-                        renderPlayback();
-                        if (hudAwake) scheduleHudRest();
+                    if (metadata != null && live) {
+                        if (focused) metadata.start(this); else metadata.stop(this);
                     }
+                    syncWindowActivity();
                 }
 
                 @Override
@@ -534,16 +532,22 @@ public final class MiniPlayer {
                 : artist.isEmpty() ? response.sourceLabel() : artist);
             // Dock artwork can seed the popup before its own transport session connects.
             currentMedia = connected && fullResArtwork ? response : null;
+            activeSourcePackage = connected && response != null && MediaSources.validPackage(response.source) ? response.source : "";
 
             String sourceLabel = response.sourceLabel();
             String shortSource = sourceLabel.isEmpty() ? (vi ? "Nguồn" : "Source") : sourceLabel;
             sourceButton.setText((metadataAutomatic() ? "" : "✓ ") + shortSource + " ▾");
-            openAppButton.setVisibility(connected && !response.source.isEmpty() ? View.VISIBLE : View.GONE);
+            boolean showOpenApp = !activeSourcePackage.isEmpty();
+            if (!showOpenApp && openAppButton.hasFocus()) play.requestFocus();
+            openAppButton.setVisibility(showOpenApp ? View.VISIBLE : View.GONE);
             if (connected && !response.source.isEmpty() && state.playing()) {
                 RecentApps.record(owner, response.source);
             }
 
-            spotifyAccess.setVisibility("com.spotify.tv.android".equals(response.source) ? View.VISIBLE : View.GONE);
+            boolean showSpotifyAccess = "com.spotify.tv.android".equals(response.source)
+                || "com.spotify.music".equals(response.source);
+            if (!showSpotifyAccess && spotifyAccess.hasFocus()) play.requestFocus();
+            spotifyAccess.setVisibility(showSpotifyAccess ? View.VISIBLE : View.GONE);
             for (View control : mediaButtons) {
                 int key = Integer.parseInt(control.getTag().toString().substring("music_control_".length()));
                 control.setAlpha(currentMedia != null && MediaSources.supports(response.actions, key, state.playing()) ? 1f : .35f);
@@ -557,7 +561,7 @@ public final class MiniPlayer {
             WallpaperTheme.Tone nextTone = cachedTone != null ? cachedTone
                 : preSampledTone != null ? preSampledTone
                 : (bitmap != null && !bitmap.isRecycled() ? WallpaperTheme.sample(bitmap) : baseTone);
-            if (nextTone != activeTone) {
+            if (!sameTone(nextTone, activeTone)) {
                 activeTone = nextTone;
                 applyControlTint(activeTone);
             }
@@ -578,7 +582,7 @@ public final class MiniPlayer {
                 offsetDuration = connected ? playback.duration : 0L;
                 lyricOffsetMs = connected ? LyricOffsetStore.get(owner, name, artist, playback.duration) : 0L;
                 lyricOffsetButton.setText(LyricOffsetStore.formatPill(lyricOffsetMs, vi));
-                if (offsetDialog != null && offsetDialog.isShowing()) offsetDialog.dismiss();
+                dismissQuietly(offsetDialog);
             }
             appLiveLyrics.update(connected, response.source, sourceLabel, name, artist,
                 response.youtubeId, playback.duration, response.liveLyric);
@@ -587,10 +591,40 @@ public final class MiniPlayer {
             if (metadata != null) metadata.setFastPoll(showingAppLive() && playback.playing());
             if (lyricPicker != null && !lyricPickerKey.equals(lyrics.trackKey())) {
                 Toast.makeText(owner, vi ? "Bài đã đổi, hãy tìm lại lời" : "Track changed; search again", Toast.LENGTH_SHORT).show();
-                lyricPicker.dismiss();
+                dismissQuietly(lyricPicker);
             }
             wireFocus();
             renderPlayback();
+        }
+
+        private static boolean sameTone(WallpaperTheme.Tone a, WallpaperTheme.Tone b) {
+            if (a == b) return true;
+            if (a == null || b == null) return false;
+            return a.accent == b.accent && a.hue == b.hue && a.top == b.top
+                && a.middle == b.middle && a.bottom == b.bottom
+                && a.tile == b.tile && a.focus == b.focus && a.hairline == b.hairline;
+        }
+
+        private static void dismissQuietly(Dialog d) {
+            if (d == null) return;
+            try {
+                if (d.isShowing()) d.dismiss();
+            } catch (Throwable ignored) {}
+        }
+
+        private void syncWindowActivity() {
+            boolean activeFocus = !closed && !closing && (mainFocused || offsetFocused);
+            focusedWindow = activeFocus;
+            if (lyrics != null && !closed && !closing) {
+                if (activeFocus) lyrics.start(); else lyrics.stop();
+            }
+            clock.removeCallbacks(clockTick);
+            if (rubyStage != null) rubyStage.removeCallbacks(clockTick);
+            syncVisualizerState();
+            if (timeline != null && activeFocus) {
+                renderPlayback();
+                if (mainFocused && hudAwake) scheduleHudRest();
+            }
         }
 
         private static boolean isDirectionalDpad(int code) {
@@ -612,7 +646,7 @@ public final class MiniPlayer {
 
         private void scheduleHudRest() {
             clock.removeCallbacks(restHudTask);
-            if (!closed && focusedWindow) {
+            if (!closed && mainFocused) {
                 clock.postDelayed(restHudTask, HUD_IDLE_MS);
             }
         }
@@ -642,7 +676,7 @@ public final class MiniPlayer {
 
         private void restHud() {
             clock.removeCallbacks(restHudTask);
-            if (closed || closing || !focusedWindow || !hudAwake) return;
+            if (closed || closing || !mainFocused || !hudAwake) return;
             if (hasChildDialog() || (plainScroll.getVisibility() == View.VISIBLE && plainScroll.hasFocus())) {
                 scheduleHudRest();
                 return;
@@ -760,8 +794,8 @@ public final class MiniPlayer {
         }
 
         void openMusicApp() {
-            if (closed || currentMedia == null || currentMedia.source.isEmpty()) return;
-            String pkg = currentMedia.source;
+            String pkg = currentMedia != null && !currentMedia.source.isEmpty() ? currentMedia.source : activeSourcePackage;
+            if (closed || pkg.isEmpty()) return;
             android.content.pm.PackageManager pm = owner.getPackageManager();
             android.content.Intent intent = pm.getLeanbackLaunchIntentForPackage(pkg);
             if (intent == null) intent = pm.getLaunchIntentForPackage(pkg);
@@ -775,7 +809,7 @@ public final class MiniPlayer {
                 RecentApps.record(owner, pkg);
                 lifecycleClose = true;
                 close();
-                dialog.dismiss();
+                dismissQuietly(dialog);
                 owner.startActivity(intent);
             } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
                 Toast.makeText(owner, vi ? "Không mở được ứng dụng nhạc" : "Could not open media app", Toast.LENGTH_SHORT).show();
@@ -800,7 +834,9 @@ public final class MiniPlayer {
                 @Override
                 public void onWindowFocusChanged(boolean focused) {
                     super.onWindowFocusChanged(focused);
-                    if (!closed) { if (focused) metadata.start(); else metadata.stop(); }
+                    if (!closed && !closing) {
+                        if (focused) metadata.start(this); else metadata.stop(this);
+                    }
                 }
             };
             lyricPicker = picker;
@@ -839,6 +875,7 @@ public final class MiniPlayer {
                 search.close();
                 if (candidateSearch == search) candidateSearch = null;
                 if (lyricPicker == picker) lyricPicker = null;
+                if (metadata != null) metadata.stop(picker);
                 if (!closed) {
                     wakeHud(false);
                     lyricFind.requestFocus();
@@ -852,12 +889,14 @@ public final class MiniPlayer {
                 rows.removeAllViews();
                 final boolean[] busy = {false};
                 for (LyricCandidates.Candidate candidate : candidates) {
-                    long delta = Math.round((candidate.duration - track.playback.duration) / 1000.0);
+                    boolean hasDelta = candidate.duration > 0 && track.playback.duration > 0
+                        && Math.abs(candidate.duration - track.playback.duration) > 2000;
+                    long delta = hasDelta ? Math.round((candidate.duration - track.playback.duration) / 1000.0) : 0L;
                     String kind = candidate.words ? (vi ? "Từng từ" : "Word timing")
                         : candidate.synced ? (vi ? "Đồng bộ theo câu" : "Line timing")
                         : (vi ? "Lời tĩnh" : "Unsynced text");
-                    String timing = MusicPlayback.time(candidate.duration)
-                        + (Math.abs(candidate.duration - track.playback.duration) > 2000 ? " · Δ " + (delta >= 0 ? "+" : "") + delta + "s" : "");
+                    String timing = MusicPlayback.time(candidate.duration > 0 ? candidate.duration : -1L)
+                        + (hasDelta ? " · Δ " + (delta >= 0 ? "+" : "") + delta + "s" : "");
                     String details = kind + " · " + candidate.provider + " · " + timing + (candidate.album.isEmpty() ? "" : " · " + candidate.album);
                     boolean checked = candidate.key().equals(lyrics.selectedKey());
                     View row = lyricChoiceRow(rows,
@@ -972,11 +1011,15 @@ public final class MiniPlayer {
             row.setOnClickListener(view -> {
                 if (closed) return;
                 currentMedia = null;
+                activeSourcePackage = "";
+                if (openAppButton.hasFocus()) play.requestFocus();
+                openAppButton.setVisibility(View.GONE);
                 playback = MusicPlayback.UNKNOWN;
                 currentSpotifyId = "";
                 appLiveLyrics.clear();
                 lyrics.setTrack("", "", "", "", 0);
                 for (View control : mediaButtons) control.setAlpha(.35f);
+                wireFocus();
                 metadata.select(id);
                 PopupOptimizer.dismissAnimated(picker, false);
             });
@@ -1007,7 +1050,9 @@ public final class MiniPlayer {
             accessDialog = LyricsAccess.show(owner, vi, () -> {
                 accessDialog = null;
                 if (!closed) {
-                    lyricAccess.setVisibility(LyricsAccess.token(owner).isEmpty() ? View.VISIBLE : View.GONE);
+                    boolean showLyricAccess = LyricsAccess.token(owner).isEmpty();
+                    if (!showLyricAccess && lyricAccess.hasFocus()) play.requestFocus();
+                    lyricAccess.setVisibility(showLyricAccess ? View.VISIBLE : View.GONE);
                     wireFocus();
                     wakeHud(false);
                     lyrics.refresh();
@@ -1074,10 +1119,11 @@ public final class MiniPlayer {
                 @Override
                 public void onWindowFocusChanged(boolean focused) {
                     super.onWindowFocusChanged(focused);
-                    if (!closed) {
-                        if (focused) { metadata.start(); renderPlayback(); }
-                        else metadata.stop();
+                    offsetFocused = focused && !closed && !closing;
+                    if (!closed && !closing) {
+                        if (focused) metadata.start(this); else metadata.stop(this);
                     }
+                    syncWindowActivity();
                 }
             };
             offsetDialog = picker;
@@ -1141,7 +1187,10 @@ public final class MiniPlayer {
             Backdrop.wrap(owner, picker, content, true, 0);
             picker.setOnDismissListener(ignored -> {
                 if (offsetDialog == picker) offsetDialog = null;
+                offsetFocused = false;
+                if (metadata != null) metadata.stop(picker);
                 if (!closed) {
+                    syncWindowActivity();
                     wakeHud(false);
                     if (lyricOffsetButton.getVisibility() == View.VISIBLE) lyricOffsetButton.requestFocus();
                     else play.requestFocus();
@@ -1157,20 +1206,29 @@ public final class MiniPlayer {
             if (!canOffset && lyricOffsetButton.hasFocus()) play.requestFocus();
             lyricOffsetButton.setVisibility(canOffset ? View.VISIBLE : View.GONE);
             lyricOffsetButton.setText(LyricOffsetStore.formatPill(lyricOffsetMs, vi));
-            lyricAccess.setVisibility(LyricsAccess.token(owner).isEmpty() ? View.VISIBLE : View.GONE);
+            boolean showLyricAccess = LyricsAccess.token(owner).isEmpty();
+            if (!showLyricAccess && lyricAccess.hasFocus()) play.requestFocus();
+            lyricAccess.setVisibility(showLyricAccess ? View.VISIBLE : View.GONE);
+            boolean creditWasFocused = lyricCredit.hasFocus();
             lyricCredit.setMovementMethod(null);
             lyricCredit.setFocusable(false);
             lyricCredit.setClickable(false);
             lyricCredit.setLongClickable(false);
             if (data == null || data.sourceUrl().isEmpty()) {
+                if (creditWasFocused) play.requestFocus();
                 lyricCredit.setText(data == null ? "Better Lyrics · LyricsPlus · LrcRed · Unison · LRCLIB"
                     : data.source() + (lyrics != null && lyrics.isManual() ? (vi ? " · Đã chọn" : " · Selected") : ""));
                 return;
             }
-            String label = "Lyrics from " + data.source(), credit = label + " · " + data.contributor();
+            String label = "Lyrics from " + data.source();
+            String contributor = data.contributor();
+            String contributorUrl = data.contributorUrl();
+            String credit = contributor.isEmpty() ? label : (label + " · " + contributor);
             SpannableString links = new SpannableString(credit);
             links.setSpan(creditLink(data.sourceUrl()), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            links.setSpan(creditLink(data.contributorUrl()), label.length() + 3, credit.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (!contributor.isEmpty() && !contributorUrl.isEmpty()) {
+                links.setSpan(creditLink(contributorUrl), label.length() + 3, credit.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
             lyricCredit.setText(links);
             lyricCredit.setLinkTextColor(0x99ffffff);
             lyricCredit.setMovementMethod(LinkMovementMethod.getInstance());
@@ -1224,7 +1282,7 @@ public final class MiniPlayer {
             String playLabel = playing ? (vi ? "Tạm dừng" : "Pause") : (vi ? "Phát" : "Play");
             if (!TextUtils.equals(play.getContentDescription(), playLabel)) play.setContentDescription(playLabel);
             syncVisualizerState();
-            if (focusedWindow && playing && position >= 0 && playback.duration > 0) {
+            if (focusedWindow && playing && position >= 0) {
                 if (!appLive && lyricData != null && motionEnabled() && lyricData.isActivelySweeping(lyricIndex, lyricPosition)) {
                     rubyStage.postOnAnimation(clockTick);
                 } else {
@@ -1415,12 +1473,15 @@ public final class MiniPlayer {
                 return;
             }
             closing = true;
+            mainFocused = false;
+            offsetFocused = false;
+            focusedWindow = false;
             entranceActive = false;
             clock.removeCallbacks(clockTick);
             rubyStage.removeCallbacks(clockTick);
             clock.removeCallbacks(restHudTask);
             metadata.setFastPoll(false);
-            metadata.stop();
+            metadata.stopAll();
             lyrics.stop();
             resetPresses();
             resetLyricMotion();
@@ -1473,6 +1534,9 @@ public final class MiniPlayer {
             if (closed) return;
             closed = true;
             closing = false;
+            mainFocused = false;
+            offsetFocused = false;
+            focusedWindow = false;
             entranceActive = false;
             clock.removeCallbacksAndMessages(null);
             rubyStage.removeCallbacks(clockTick);
@@ -1490,10 +1554,10 @@ public final class MiniPlayer {
             controlsHud.animate().cancel();
             creditRow.animate().cancel();
             backdrop.release();
-            if (accessDialog != null) { accessDialog.dismiss(); accessDialog = null; }
-            if (sourceDialog != null) { sourceDialog.dismiss(); sourceDialog = null; }
-            if (lyricPicker != null) { lyricPicker.dismiss(); lyricPicker = null; }
-            if (offsetDialog != null) { offsetDialog.dismiss(); offsetDialog = null; }
+            dismissQuietly(accessDialog); accessDialog = null;
+            dismissQuietly(sourceDialog); sourceDialog = null;
+            dismissQuietly(lyricPicker); lyricPicker = null;
+            dismissQuietly(offsetDialog); offsetDialog = null;
             if (candidateSearch != null) { candidateSearch.close(); candidateSearch = null; }
             if (active.get() == this) active = new WeakReference<>(null);
             if (!lifecycleClose && !owner.isFinishing() && !owner.isDestroyed()) {
@@ -1542,13 +1606,6 @@ public final class MiniPlayer {
                 canvas.drawCircle(cx, middle, 4.4f * density, paint);
             }
         }
-    }
-
-    interface EventSink { void send(int action, long downTime, long eventTime); }
-
-    static void dispatch(EventSink sink, long time) {
-        try { sink.send(KeyEvent.ACTION_DOWN, time, time); }
-        finally { sink.send(KeyEvent.ACTION_UP, time, time); }
     }
 
     private static final class Glyph extends Drawable {

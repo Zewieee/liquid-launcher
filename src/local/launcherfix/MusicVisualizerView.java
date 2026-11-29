@@ -529,7 +529,14 @@ final class MusicVisualizerView extends View {
     void setTone(WallpaperTheme.Tone tone) {
         int argb = tone != null ? tone.accent : DEFAULT_ACCENT;
         boolean immediate = !canAnimateNow();
+        boolean wasInit = engine.colorInitialized;
+        float prevTr = engine.targetR, prevTg = engine.targetG, prevTb = engine.targetB;
+        float prevCr = engine.curR, prevCg = engine.curG, prevCb = engine.curB;
         engine.setAccentColor(argb, immediate);
+        boolean changed = !wasInit
+            || engine.targetR != prevTr || engine.targetG != prevTg || engine.targetB != prevTb
+            || engine.curR != prevCr || engine.curG != prevCg || engine.curB != prevCb;
+        if (!changed) return;
         if (canAnimateNow() && engine.isColorMorphing()) {
             scheduleNextFrame();
         } else {
@@ -570,7 +577,7 @@ final class MusicVisualizerView extends View {
     }
 
     private boolean canAnimateNow() {
-        return allowAnimation && isAttachedToWindow() && getVisibility() == VISIBLE;
+        return allowAnimation && isAttachedToWindow() && isShown();
     }
 
     private void scheduleNextFrame() {

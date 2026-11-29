@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.drawable.Drawable;
-import android.widget.ImageView;
 import com.gathin.tvhome.AppLibraryDialog;
 import com.gathin.tvhome.MainActivity;
 import java.util.List;
@@ -44,11 +43,5 @@ public final class AppLibraryBridge {
             MainActivity.lastFocused = 0;
             MainActivity.lastFocusedKey = null;
         }
-    }
-
-    public static void onLibraryDismissed(final MainActivity activity) {
-        if (activity == null) return;
-        launchedFromLibrary = false;
-        activity.libraryFocusPending = false;
     }
 }

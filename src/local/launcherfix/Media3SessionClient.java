@@ -101,6 +101,7 @@ final class Media3SessionClient {
     static IBinder extractSessionBinder(Bundle connectionState) {
         if (connectionState == null) return null;
         try {
+            connectionState.setClassLoader(MediaSession.Token.class.getClassLoader());
             return connectionState.getBinder(STATE_SESSION_BINDER);
         } catch (RuntimeException ignored) {
             return null;
@@ -153,14 +154,16 @@ final class Media3SessionClient {
         };
         connection = conn;
         try {
-            bound = context.bindService(intent, conn, Context.BIND_AUTO_CREATE);
+            bound = context.bindService(intent, conn, Context.BIND_AUTO_CREATE | Context.BIND_WAIVE_PRIORITY);
             if (!bound) {
                 connection = null;
+                try { context.unbindService(conn); } catch (Exception ignored) {}
                 fail(true);
             }
         } catch (Exception unavailable) {
             connection = null;
             bound = false;
+            try { context.unbindService(conn); } catch (Exception ignored) {}
             fail(true);
         }
     }
@@ -217,6 +220,9 @@ final class Media3SessionClient {
                 data.enforceInterface(CONTROLLER_DESCRIPTOR);
                 data.readInt(); // seq
                 final Bundle state = data.readInt() != 0 ? Bundle.CREATOR.createFromParcel(data) : null;
+                if (state != null) {
+                    state.setClassLoader(MediaSession.Token.class.getClassLoader());
+                }
                 final IBinder remoteSession = extractSessionBinder(state);
                 final MediaSession.Token token = extractPlatformToken(state);
                 main.post(() -> {

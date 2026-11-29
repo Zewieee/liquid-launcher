@@ -41,15 +41,18 @@ public final class HomeTileStyle {
         }
 
         if (holder.icon != null && holder.icon.getVisibility() == View.VISIBLE) {
-            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) holder.icon.getLayoutParams();
-            boolean hasLabel = label != null && label.getVisibility() == View.VISIBLE;
-            int size = Math.round(height * (hasLabel ? 0.48f : 0.62f));
-            int bottom = hasLabel ? Math.round(height * 0.22f) : 0;
-            holder.icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            if (params.width != size || params.height != size || params.bottomMargin != bottom) {
-                params.width = params.height = size;
-                params.bottomMargin = bottom;
-                holder.icon.setLayoutParams(params);
+            ViewGroup.LayoutParams rawParams = holder.icon.getLayoutParams();
+            if (rawParams instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) rawParams;
+                boolean hasLabel = label != null && label.getVisibility() == View.VISIBLE;
+                int size = Math.round(height * (hasLabel ? 0.48f : 0.62f));
+                int bottom = hasLabel ? Math.round(height * 0.22f) : 0;
+                holder.icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                if (params.width != size || params.height != size || params.bottomMargin != bottom) {
+                    params.width = params.height = size;
+                    params.bottomMargin = bottom;
+                    holder.icon.setLayoutParams(params);
+                }
             }
         }
     }

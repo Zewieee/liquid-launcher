@@ -35,6 +35,7 @@ final class AppLiveLyrics {
     private final ArrayList<String> lines = new ArrayList<>(MAX_LINES);
     private final Map<String, Lyrics.Ruby[]> rubyCache = new HashMap<>();
     private final Map<String, String> readingCache = new HashMap<>();
+    private final java.util.HashSet<String> pendingLines = new java.util.HashSet<>();
     private String trackKey = "";
     private String credit = "";
     private Lyrics current;
@@ -57,19 +58,27 @@ final class AppLiveLyrics {
         String nextTrack = !connected || safeTitle.isEmpty() ? ""
             : safeSource + "\n" + safeTitle + "\n" + safeArtist + "\n" + safeVideo + "\n" + duration;
 
+        if (!connected || nextTrack.isEmpty()) {
+            boolean hadState = !trackKey.isEmpty() || !lines.isEmpty() || current != null;
+            if (hadState) {
+                resetState("", "");
+                listener.onAppLyrics(null, -1, false);
+            }
+            return;
+        }
+
+        String line = MediaSources.sanitizeLiveLyric(liveLyric);
         if (!nextTrack.equals(trackKey)) {
             resetState(nextTrack, formatCredit(safeLabel, safeSource, vi));
-            if (liveLyric == null || liveLyric.isEmpty()) {
+            if (line.isEmpty()) {
                 listener.onAppLyrics(null, -1, false);
                 return;
             }
         } else {
             String nextCredit = formatCredit(safeLabel, safeSource, vi);
             if (!nextCredit.isEmpty()) credit = nextCredit;
+            if (line.isEmpty()) return;
         }
-
-        String line = MediaSources.sanitizeLiveLyric(liveLyric);
-        if (line.isEmpty()) return;
         if (!lines.isEmpty() && lines.get(lines.size() - 1).equals(line)) return;
 
         if (lines.size() >= MAX_LINES) lines.remove(0);
@@ -78,7 +87,7 @@ final class AppLiveLyrics {
         int activeIndex = lines.size() - 1;
         listener.onAppLyrics(current, activeIndex, true);
 
-        if (hasKana(line) && !rubyCache.containsKey(line)) {
+        if (hasKana(line) && !rubyCache.containsKey(line) && pendingLines.add(line)) {
             final long token = generation;
             final String targetLine = line;
             worker.execute(() -> {
@@ -89,13 +98,18 @@ final class AppLiveLyrics {
                     final Lyrics.Ruby[] rubies = converted.rubiesAt(0);
                     final String reading = converted.romajiAt(0);
                     main.post(() -> {
-                        if (closed || generation != token || lines.isEmpty()) return;
+                        if (closed || generation != token) return;
+                        pendingLines.remove(targetLine);
                         rubyCache.put(targetLine, rubies);
                         readingCache.put(targetLine, reading);
+                        if (!lines.contains(targetLine)) return;
                         current = buildLyrics(lines, readingCache, rubyCache, credit);
                         listener.onAppLyrics(current, lines.size() - 1, false);
                     });
                 } catch (Exception ignored) {
+                    main.post(() -> {
+                        if (!closed && generation == token) pendingLines.remove(targetLine);
+                    });
                 }
             });
         }
@@ -112,9 +126,11 @@ final class AppLiveLyrics {
         if (closed) return;
         closed = true;
         generation++;
+        main.removeCallbacksAndMessages(null);
         lines.clear();
         rubyCache.clear();
         readingCache.clear();
+        pendingLines.clear();
         current = null;
         worker.shutdownNow();
     }
@@ -130,6 +146,7 @@ final class AppLiveLyrics {
         lines.clear();
         rubyCache.clear();
         readingCache.clear();
+        pendingLines.clear();
         current = null;
     }
 

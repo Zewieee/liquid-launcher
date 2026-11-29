@@ -51,10 +51,14 @@ public final class FolderUi {
     private static final int VIEW=0, MANAGE=1, CHOOSE=2, TITLE=3, EDIT=4, DELETE=5;
     private static final Handler UI=new Handler(Looper.getMainLooper());
     private static final ThreadPoolExecutor WORK=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,
-        new LinkedBlockingQueue<Runnable>(), task -> new Thread(() -> {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            task.run();
-        },"launcher-folders"));
+        new LinkedBlockingQueue<Runnable>(), task -> {
+            Thread t = new Thread(() -> {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                task.run();
+            },"launcher-folders");
+            t.setDaemon(true);
+            return t;
+        });
     private static WeakReference<Session> active=new WeakReference<>(null);
     private static long pendingAction;
     static { WORK.allowCoreThreadTimeOut(true); }
@@ -70,7 +74,8 @@ public final class FolderUi {
             FolderStore.Snapshot snapshot=FolderStore.read(owner);
             if(id!=null&&snapshot.find(id)==null)return;
             Session session=new Session(owner,snapshot,id,page,component,pkg);
-            active=new WeakReference<>(session);session.show();
+            session.show();
+            active=new WeakReference<>(session);
         } catch(IOException error) {
             Toast.makeText(owner,isVi(owner)?"Không đọc được thư mục":"Could not read folders",Toast.LENGTH_LONG).show();
         }
@@ -87,7 +92,8 @@ public final class FolderUi {
     }
     public static boolean dismissFromBack(Activity owner) {
         Session session=active.get();
-        if(session==null||session.owner!=owner||session.closed)return false;
+        if(session==null||session.owner!=owner||session.closed
+                ||!session.dialog.isShowing()||PopupOptimizer.isClosing(session.dialog))return false;
         session.back();
         return true;
     }
@@ -296,16 +302,16 @@ public final class FolderUi {
                 addStatus();
                 java.util.Map<String,String> membership=snapshot.membership();
                 for(AppSearch.App app:apps) {
-                    String pkg=app.component.getPackageName();
+                    final String pkg=app.component.getPackageName();
+                    final int itemPosition=rows.size();
                     FolderStore.Folder group=snapshot.find(membership.get(pkg));
                     String label=group!=null&&!group.id.equals(folderId)?app.label+" · "+group.name:app.label;
                     rows.add(new Row(label,app.icon,pkg,true,() -> {
-                        int position=list.getSelectedItemPosition();
-                        View selected=list.getSelectedView();
+                        View selected=list.getChildAt(itemPosition-list.getFirstVisiblePosition());
                         int top=selected==null?0:selected.getTop()-list.getPaddingTop();
                         if(!draft.remove(pkg))draft.add(pkg);
                         adapter.notifyDataSetChanged();status.setText(selectedLabel());
-                        list.setSelectionFromTop(Math.max(0,position),top);
+                        list.setSelectionFromTop(itemPosition,top);
                     }));
                 }
                 addList();LinearLayout line=buttons();TextView save=button(t("Lưu","Save"),() -> saveMembers());
@@ -320,7 +326,11 @@ public final class FolderUi {
             }
             FontChoice.apply(panel);
         }
-        String selectedLabel() { return draft.size()+t(" ứng dụng được chọn"," selected"); }
+        String selectedLabel() {
+            int count=0;
+            for(AppSearch.App app:apps)if(draft.contains(app.component.getPackageName()))count++;
+            return count+t(" ứng dụng được chọn"," selected");
+        }
         void addList() {
             list=new ListView(owner);list.setId(View.generateViewId());list.setDivider(new ColorDrawable(Color.TRANSPARENT));
             list.setDividerHeight(px(4));list.setSelector(new ColorDrawable(Color.TRANSPARENT));list.setCacheColorHint(Color.TRANSPARENT);
@@ -425,13 +435,16 @@ public final class FolderUi {
         }
         void error(String value) { if(status!=null)status.setText(value); }
         InputMethodManager keyboard() { return (InputMethodManager)owner.getSystemService(Context.INPUT_METHOD_SERVICE); }
-        void hideKeyboard() { keyboard().hideSoftInputFromWindow(panel.getWindowToken(),0); }
+        void hideKeyboard() {
+            InputMethodManager imm=keyboard();
+            if(imm!=null&&panel.getWindowToken()!=null)imm.hideSoftInputFromWindow(panel.getWindowToken(),0);
+        }
         void launch(AppSearch.App app) {
             Intent intent=new Intent(Intent.ACTION_MAIN).setComponent(app.component)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             if(app.television)intent.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
             hideKeyboard();
-            try {launched=true;RecentApps.record(owner,app.component.getPackageName());owner.startActivity(intent);close();dialog.dismiss();}
+            try {launched=true;owner.startActivity(intent);RecentApps.record(owner,app.component.getPackageName());close();dialog.dismiss();}
             catch(ActivityNotFoundException|SecurityException failure){launched=false;error(t("Không mở được ","Could not open ")+app.label);}
         }
         void close() {

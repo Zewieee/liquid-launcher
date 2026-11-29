@@ -363,11 +363,17 @@ public final class AvantGardePickers {
         }
 
         @Override
+        protected void onDetachedFromWindow() {
+            okDown = false;
+            okHeld = false;
+            removeCallbacks(holdRunnable);
+            super.onDetachedFromWindow();
+        }
+
+        @Override
         public boolean onKeyDown(int keyCode, KeyEvent event) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                    || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-                    || keyCode == KeyEvent.KEYCODE_DPAD_UP
-                    || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 return stepMove(keyCode) || super.onKeyDown(keyCode, event);
             }
             if (isOkKey(keyCode)) {
@@ -386,7 +392,7 @@ public final class AvantGardePickers {
         public boolean onKeyUp(int keyCode, KeyEvent event) {
             if (isOkKey(keyCode)) {
                 removeCallbacks(holdRunnable);
-                boolean triggerChoose = okDown && !okHeld;
+                boolean triggerChoose = okDown && !okHeld && !event.isCanceled();
                 okDown = false;
                 okHeld = false;
                 if (triggerChoose && n > 0) {
@@ -438,6 +444,8 @@ public final class AvantGardePickers {
             final float cPos = 55.3f;
             final float kSpin = 420.0f;
             final float cSpin = 41.0f;
+            final float kFade = 480.0f;
+            final float cFade = 44.0f;
             while (rem > 0.0f) {
                 float step = Math.min(rem, 0.004166667f);
                 float aPos = -kPos * (pos - target) - cPos * posVel;
@@ -451,6 +459,26 @@ public final class AvantGardePickers {
                 float aFoc = -kPos * (focusValue - focusTarget) - cPos * focusVel;
                 focusVel += aFoc * step;
                 focusValue += focusVel * step;
+
+                for (int i = 0; i < n; i++) {
+                    float fdTarget = (thumbs[i] != null && !thumbs[i].isRecycled()) ? 1.0f : 0.0f;
+                    if (fadeVal[i] == fdTarget && fadeVel[i] == 0.0f) {
+                        continue;
+                    }
+                    fadeVel[i] += ((fdTarget - fadeVal[i]) * kFade - fadeVel[i] * cFade) * step;
+                    fadeVal[i] += fadeVel[i] * step;
+                    if (fadeVal[i] < 0.0f) {
+                        fadeVal[i] = 0.0f;
+                        if (fadeVel[i] < 0.0f) {
+                            fadeVel[i] = 0.0f;
+                        }
+                    } else if (fadeVal[i] > 1.0f) {
+                        fadeVal[i] = 1.0f;
+                        if (fadeVel[i] > 0.0f) {
+                            fadeVel[i] = 0.0f;
+                        }
+                    }
+                }
                 rem -= step;
             }
 
@@ -476,16 +504,8 @@ public final class AvantGardePickers {
             }
 
             for (int i = 0; i < n; i++) {
-                float fdTarget = (thumbs[i] != null) ? 1.0f : 0.0f;
-                float fdDiff = fdTarget - fadeVal[i];
-                if (Math.abs(fdDiff) > 0.004f || Math.abs(fadeVel[i]) > 0.01f) {
-                    fadeVel[i] += (fdDiff * 480.0f - fadeVel[i] * 44.0f) * dt;
-                    fadeVal[i] += fadeVel[i] * dt;
-                    if (fadeVal[i] < 0.0f) {
-                        fadeVal[i] = 0.0f;
-                    } else if (fadeVal[i] > 1.0f) {
-                        fadeVal[i] = 1.0f;
-                    }
+                float fdTarget = (thumbs[i] != null && !thumbs[i].isRecycled()) ? 1.0f : 0.0f;
+                if (Math.abs(fdTarget - fadeVal[i]) > 0.004f || Math.abs(fadeVel[i]) > 0.01f) {
                     moving = true;
                 } else {
                     fadeVal[i] = fdTarget;
@@ -499,7 +519,7 @@ public final class AvantGardePickers {
             return moving;
         }
 
-        private void setupBitmapShaderFit(
+        private boolean setupBitmapShaderFit(
                 int index,
                 float left,
                 float top,
@@ -509,13 +529,13 @@ public final class AvantGardePickers {
             BitmapShader shader = shaders[index];
             if (bmp == null || shader == null || bmp.isRecycled() || width <= 1.0f || height <= 1.0f) {
                 imgPaint.setShader(null);
-                return;
+                return false;
             }
             int bw = bmp.getWidth();
             int bh = bmp.getHeight();
             if (bw <= 0 || bh <= 0) {
                 imgPaint.setShader(null);
-                return;
+                return false;
             }
             float scale = Math.max(width / bw, height / bh);
             float dx = left + (width - bw * scale) * 0.5f;
@@ -525,6 +545,7 @@ public final class AvantGardePickers {
             shaderMatrix.postTranslate(dx, dy);
             shader.setLocalMatrix(shaderMatrix);
             imgPaint.setShader(shader);
+            return true;
         }
 
         @Override
@@ -588,7 +609,6 @@ public final class AvantGardePickers {
                     float w = heroW * scale;
                     float h = heroH * scale;
                     float tiltDeg = ((slot & 1) == 0 ? 1.0f : -1.0f) * Math.min(18.0f, absRel * 7.5f) * (1.0f - s);
-                    float skewX = ((band == 0) ? 0.10f : (band == 1 ? -0.10f : 0.04f)) * (1.0f - s);
                     float corner = (12.0f + 8.0f * s) * dp * scale;
 
                     canvas.save();
@@ -613,8 +633,7 @@ public final class AvantGardePickers {
                     fillPaint.setColor(0xE80F172A);
                     canvas.drawRoundRect(cardRect, corner, corner, fillPaint);
 
-                    if (thumbs[idx] != null && fd > 0.01f) {
-                        setupBitmapShaderFit(idx, -halfW, -halfH, w, h);
+                    if (fd > 0.01f && setupBitmapShaderFit(idx, -halfW, -halfH, w, h)) {
                         int alpha = Math.round(255.0f * fd * (0.62f + 0.38f * s));
                         imgPaint.setAlpha(alpha);
                         canvas.drawRoundRect(cardRect, corner, corner, imgPaint);
@@ -680,8 +699,7 @@ public final class AvantGardePickers {
                     fillPaint.setColor(0xEA0F172A);
                     canvas.drawRoundRect(cardRect, corner, corner, fillPaint);
 
-                    if (thumbs[idx] != null && fadeVal[idx] > 0.01f) {
-                        setupBitmapShaderFit(idx, left, top, sw, sh);
+                    if (fadeVal[idx] > 0.01f && setupBitmapShaderFit(idx, left, top, sw, sh)) {
                         int alpha = Math.round(255.0f * fadeVal[idx] * (0.60f + 0.40f * s));
                         imgPaint.setAlpha(alpha);
                         canvas.drawRoundRect(cardRect, corner, corner, imgPaint);
@@ -738,7 +756,8 @@ public final class AvantGardePickers {
             }
 
             float labelR = discR * 0.36f;
-            if (thumbs[idx] != null && shaders[idx] != null && !thumbs[idx].isRecycled()) {
+            if (thumbs[idx] != null && shaders[idx] != null && !thumbs[idx].isRecycled()
+                    && thumbs[idx].getWidth() > 0 && thumbs[idx].getHeight() > 0) {
                 Bitmap bmp = thumbs[idx];
                 float scale = (labelR * 2.1f) / Math.min(bmp.getWidth(), bmp.getHeight());
                 shaderMatrix.reset();
@@ -859,8 +878,7 @@ public final class AvantGardePickers {
                     fillPaint.setColor(0xE80F172A);
                     canvas.drawRoundRect(cardRect, corner, corner, fillPaint);
 
-                    if (thumbs[idx] != null && fadeVal[idx] > 0.01f) {
-                        setupBitmapShaderFit(idx, left, top, drawW, drawH);
+                    if (fadeVal[idx] > 0.01f && setupBitmapShaderFit(idx, left, top, drawW, drawH)) {
                         int alpha = Math.round(255.0f * fadeVal[idx] * (0.62f + 0.38f * s));
                         imgPaint.setAlpha(alpha);
                         canvas.drawRoundRect(cardRect, corner, corner, imgPaint);
@@ -988,8 +1006,7 @@ public final class AvantGardePickers {
                 fillPaint.setColor(0xEA0F172A);
                 canvas.drawRoundRect(cardRect, corner, corner, fillPaint);
 
-                if (thumbs[idx] != null && fadeVal[idx] > 0.01f) {
-                    setupBitmapShaderFit(idx, left, top, cw, ch);
+                if (fadeVal[idx] > 0.01f && setupBitmapShaderFit(idx, left, top, cw, ch)) {
                     float depthAlpha = (0.55f + 0.35f * depth01) * (1.0f - s) + s;
                     int alpha = Math.round(255.0f * fadeVal[idx] * depthAlpha);
                     imgPaint.setAlpha(alpha);

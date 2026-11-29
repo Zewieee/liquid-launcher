@@ -6,7 +6,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -98,13 +97,18 @@ final class ExtraLyricSources {
         return "https://lyrics.kugou.com/download?fmt=lrc&charset=utf8&client=pc&ver=1&id=" + id + "&accesskey=" + accessKey;
     }
 
+    static String jsonText(JSONObject obj, String key) {
+        return obj == null || obj.isNull(key) ? "" : obj.optString(key, "");
+    }
+
     static Lyrics parseBetterLyricsTtml(JSONObject info, long duration) throws Exception {
         if (info == null) return null;
-        if (info.has("score")) {
+        if (info.has("score") && !info.isNull("score")) {
+            if (!(info.opt("score") instanceof Number)) return null;
             double score = info.getDouble("score");
             if (Double.isNaN(score) || Double.isInfinite(score) || score < 0.85 || score > 1.0) return null;
         }
-        String ttml = info.optString("ttml", "");
+        String ttml = jsonText(info, "ttml");
         if (ttml.isEmpty()) return null;
         Lyrics parsed = ProviderLyrics.ttml(ttml, duration);
         if (parsed.size() == 0 || LyricMatch.isTruncatedForDuration(parsed, duration)) return null;
@@ -118,11 +122,11 @@ final class ExtraLyricSources {
         String sourceLabel = "LyricsPlus";
         long metaMs = 0L;
         if (meta != null) {
-            String metaTitle = meta.optString("title", "").trim();
-            String metaArtist = meta.optString("artist", "").trim();
+            String metaTitle = jsonText(meta, "title").trim();
+            String metaArtist = jsonText(meta, "artist").trim();
             if (!metaTitle.isEmpty() && !match.title(title, artist, metaTitle)) return null;
             if (!metaArtist.isEmpty() && !match.artist(artist, metaArtist)) return null;
-            String totalDur = meta.optString("totalDuration", "").trim();
+            String totalDur = jsonText(meta, "totalDuration").trim();
             if (!totalDur.isEmpty()) {
                 try {
                     metaMs = ProviderLyrics.time(totalDur);
@@ -136,7 +140,7 @@ final class ExtraLyricSources {
                     return null;
                 }
             }
-            String sub = sanitizeShortLabel(meta.optString("source", ""));
+            String sub = sanitizeShortLabel(jsonText(meta, "source"));
             if (!sub.isEmpty()) sourceLabel = "LyricsPlus · " + sub;
         }
         JSONArray rows = info.optJSONArray("lyrics");
@@ -164,7 +168,7 @@ final class ExtraLyricSources {
                 for (int j = 0; j < syllabus.length(); j++) {
                     JSONObject syl = syllabus.optJSONObject(j);
                     if (syl == null || !(syl.opt("time") instanceof Number)) { validWords = false; break; }
-                    String rawPart = syl.optString("text", "");
+                    String rawPart = jsonText(syl, "text");
                     if (rawPart.isEmpty()) continue;
                     long sStart = syl.optLong("time", -1L);
                     long sDur = Math.max(0L, syl.optLong("duration", 0L));
@@ -213,10 +217,10 @@ final class ExtraLyricSources {
                     if (firstStart < lineStart) lineStart = firstStart;
                 } else {
                     words.clear();
-                    text = item.optString("text", "").trim();
+                    text = jsonText(item, "text").trim();
                 }
             } else {
-                text = item.optString("text", "").trim();
+                text = jsonText(item, "text").trim();
             }
 
             if (text.isEmpty()) continue;
@@ -253,11 +257,11 @@ final class ExtraLyricSources {
         for (int i = 0; i < Math.min(15, hits.length()); i++) {
             JSONObject hit = hits.optJSONObject(i);
             if (hit == null) continue;
-            String isrc = hit.optString("isrc", "").trim().toUpperCase(Locale.ROOT);
+            String isrc = jsonText(hit, "isrc").trim().toUpperCase(Locale.ROOT);
             if (!validIsrc(isrc)) continue;
-            String hitTitle = hit.optString("title", "");
-            String hitArtist = hit.optString("artist", "");
-            double sec = hit.optDouble("duration", -1.0);
+            String hitTitle = jsonText(hit, "title");
+            String hitArtist = jsonText(hit, "artist");
+            double sec = hit.opt("duration") instanceof Number ? hit.optDouble("duration", -1.0) : -1.0;
             double delta = Math.abs(sec * 1000.0 - duration);
             if (match.record(title, artist, duration, hitTitle, hitArtist, sec, 3000L)) {
                 if (delta < strictDelta) {
@@ -284,12 +288,12 @@ final class ExtraLyricSources {
         for (int i = 0; i < Math.min(15, candidates.length()); i++) {
             JSONObject c = candidates.optJSONObject(i);
             if (c == null) continue;
-            String id = c.optString("id", "").trim();
-            String key = c.optString("accesskey", "").trim();
+            String id = jsonText(c, "id").trim();
+            String key = jsonText(c, "accesskey").trim();
             if (!KUGOU_ID.matcher(id).matches() || !KUGOU_KEY.matcher(key).matches()) continue;
-            String song = c.optString("song", "");
-            String singer = c.optString("singer", "");
-            double candRaw = c.optDouble("duration", -1.0);
+            String song = jsonText(c, "song");
+            String singer = jsonText(c, "singer");
+            double candRaw = c.opt("duration") instanceof Number ? c.optDouble("duration", -1.0) : -1.0;
             if (candRaw <= 0 || Double.isNaN(candRaw) || Double.isInfinite(candRaw)) continue;
             // KuGou returns seconds on some candidates (e.g. 195) and milliseconds on others (e.g. 195866).
             double candSec = candRaw < 10000.0 ? candRaw : candRaw / 1000.0;
@@ -314,11 +318,11 @@ final class ExtraLyricSources {
 
     static Lyrics parseKugouDownload(JSONObject info, long duration) {
         if (info == null || duration <= 0) return null;
-        String encoded = info.optString("content", "");
+        String encoded = jsonText(info, "content");
         if (encoded.isEmpty() || encoded.length() > 180000) return null;
         byte[] decoded;
         try {
-            decoded = Base64.getMimeDecoder().decode(encoded);
+            decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
         } catch (IllegalArgumentException badBase64) {
             return null;
         }
@@ -340,24 +344,40 @@ final class ExtraLyricSources {
     }
 
     static String stripKugouNoise(String lrc) {
+        if (lrc == null || lrc.isEmpty()) return "";
+        if (lrc.startsWith("\uFEFF")) lrc = lrc.substring(1);
         ArrayList<String> stamped = new ArrayList<>();
         for (String raw : lrc.split("\\r?\\n")) {
             String line = raw.trim();
             if (KUGOU_STAMP.matcher(line).matches()) stamped.add(line);
         }
         if (stamped.isEmpty()) return "";
-        int headLimit = Math.min(20, stamped.size() - 1);
-        int headCut = 0;
-        for (int i = headLimit; i >= 0; i--) {
-            String body = KUGOU_STAMP.matcher(stamped.get(i)).replaceFirst("$1").trim();
-            if (KUGOU_CREDIT.matcher(body).matches()) { headCut = i + 1; break; }
+        int headLimit = Math.min(20, stamped.size());
+        int headCut = 0, headScan = 0;
+        while (headScan < headLimit) {
+            String body = KUGOU_STAMP.matcher(stamped.get(headScan)).replaceFirst("$1").trim();
+            if (KUGOU_CREDIT.matcher(body).matches()) {
+                headScan++;
+                headCut = headScan;
+            } else if (body.isEmpty()) {
+                headScan++;
+            } else {
+                break;
+            }
         }
         if (headCut >= stamped.size()) return "";
-        int tailLimit = Math.min(20, stamped.size() - headCut - 1);
-        int tailCut = 0;
-        for (int i = 0; i <= tailLimit; i++) {
-            String body = KUGOU_STAMP.matcher(stamped.get(stamped.size() - 1 - i)).replaceFirst("$1").trim();
-            if (KUGOU_CREDIT.matcher(body).matches()) { tailCut = i + 1; break; }
+        int tailLimit = Math.min(20, stamped.size() - headCut);
+        int tailCut = 0, tailScan = 0;
+        while (tailScan < tailLimit) {
+            String body = KUGOU_STAMP.matcher(stamped.get(stamped.size() - 1 - tailScan)).replaceFirst("$1").trim();
+            if (KUGOU_CREDIT.matcher(body).matches()) {
+                tailScan++;
+                tailCut = tailScan;
+            } else if (body.isEmpty()) {
+                tailScan++;
+            } else {
+                break;
+            }
         }
         int end = stamped.size() - tailCut;
         if (end <= headCut) return "";
@@ -416,9 +436,9 @@ final class ExtraLyricSources {
             if (!"lyrics".equalsIgnoreCase(title.trim())) continue;
             ArrayList<JSONObject> endpoints = findObjectsNamed(tab, "browseEndpoint", 4);
             for (JSONObject ep : endpoints) {
-                String browseId = ep.optString("browseId", "").trim();
+                String browseId = jsonText(ep, "browseId").trim();
                 if (YTM_LYRICS_BROWSE_ID.matcher(browseId).matches()) {
-                    String params = ep.optString("params", "").trim();
+                    String params = jsonText(ep, "params").trim();
                     if (params.length() > 256 || params.matches("(?s).*[\\p{Cntrl}].*")) params = "";
                     return new String[]{browseId, params};
                 }

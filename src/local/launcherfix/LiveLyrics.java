@@ -22,8 +22,6 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorCompletionService;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -33,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 final class LiveLyrics {
     private static final String USER_AGENT = "LiquidLauncher/146 (Android TV lyrics; com.gathin.tvhome.liquid)";
     static final long UNISON_404_COOLDOWN_MS = 15L * 60L * 1000L;
+    private static final long MAX_RETRY_DELAY_MS = 300_000L;
     private final android.content.Context context;
     interface Listener { void onLyrics(Lyrics lyrics, String status); }
     static final class Result {
@@ -199,16 +198,39 @@ final class LiveLyrics {
         }
     }
     private final Set<HttpURLConnection> activeConnections = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private Future<?> pending;
+    private volatile Future<?> pending;
     private volatile long generation;
     private volatile boolean closed;
-    private boolean active;
-    private String key="", title="", artist="", album="", spotifyId="", youtubeId="";
+    private volatile boolean active;
+    private volatile String key="";
+    private String title="", artist="", album="", spotifyId="", youtubeId="";
     private long duration;
+
+    private static void putCacheLocked(String cacheKey, Result incoming) {
+        if (cacheKey == null || cacheKey.isEmpty() || incoming == null) return;
+        long now = SystemClock.elapsedRealtime();
+        Result existing = CACHE.get(cacheKey);
+        if (existing != null && existing.expires > now) {
+            if (existing.manual && !incoming.manual) return;
+            if (existing.complete && !incoming.complete) return;
+            if (existing.complete && existing.lyrics != null && !incoming.manual) {
+                if (incoming.lyrics == null) return;
+                if (AggregateLyrics.best(existing.lyrics, incoming.lyrics) != incoming.lyrics) return;
+            }
+            if (!existing.complete && !incoming.complete && !incoming.manual
+                    && existing.lyrics != null && incoming.lyrics != null
+                    && AggregateLyrics.best(existing.lyrics, incoming.lyrics) != incoming.lyrics) {
+                return;
+            }
+        }
+        CACHE.put(cacheKey, incoming);
+    }
 
     LiveLyrics(Listener listener) { this(null,listener); }
     LiveLyrics(android.content.Context context,Listener listener) {
-        this.context=context==null ? null : context.getApplicationContext(); this.listener=listener;
+        android.content.Context app = context == null ? null : context.getApplicationContext();
+        this.context = app != null ? app : context;
+        this.listener = listener;
     }
     void refresh() {
         if(closed || isManual())return;cancel();synchronized(CACHE){CACHE.remove(key);}if(active && !key.isEmpty())request();
@@ -272,12 +294,15 @@ final class LiveLyrics {
         setTrack(title,artist,album,spotifyId,"",duration);
     }
     void setTrack(String title,String artist,String album,String spotifyId,String youtubeId,long duration) {
-        if (!spotifyId.matches("[A-Za-z0-9]{22}")) spotifyId="";
-        if(!YouTubeTrack.valid(youtubeId))youtubeId="";
-        String next = buildKey(title, artist, album, spotifyId, youtubeId, duration);
+        String safeTitle=title==null ? "" : title;
+        String safeArtist=artist==null ? "" : artist;
+        String safeAlbum=album==null ? "" : album;
+        String safeSpotify=spotifyId!=null && spotifyId.matches("[A-Za-z0-9]{22}") ? spotifyId : "";
+        String safeYoutube=youtubeId!=null && YouTubeTrack.valid(youtubeId) ? youtubeId : "";
+        String next = buildKey(safeTitle, safeArtist, safeAlbum, safeSpotify, safeYoutube, duration);
         if (next.equals(key)) return;
-        cancel(); key=next; this.title=title; this.artist=artist; this.album=album; this.spotifyId=spotifyId; this.duration=duration;
-        this.youtubeId=youtubeId;
+        cancel(); key=next; this.title=safeTitle; this.artist=safeArtist; this.album=safeAlbum;
+        this.spotifyId=safeSpotify; this.duration=duration; this.youtubeId=safeYoutube;
         listener.onLyrics(null, key.isEmpty() ? "waiting" : "loading");
         if (active && !key.isEmpty()) request();
     }
@@ -311,28 +336,31 @@ final class LiveLyrics {
             try {
                 if(manual!=null) {
                     Lyrics converted=JapaneseRomaji.convert(manual.lyrics);
+                    if (closed || generation != token || Thread.currentThread().isInterrupted()) return;
                     android.util.Log.i("LiveLyrics","Manual source="+converted.source()+" wordTiming="+converted.hasWords());
                     result=new Result(converted,"ready",3600000,true,true,manual.selectedId,manual.selectedKey);
                 }else result=fetch(requestedTitle, requestedArtist, requestedAlbum, requestedId, requestedVideo, requestedDuration, token,progress);
             }
             catch (Exception error) {
-                if (!closed && generation == token) android.util.Log.w("LiveLyrics", "Lookup failed", error);
+                boolean cancelled = error instanceof InterruptedIOException
+                    || error instanceof InterruptedException
+                    || closed || generation != token || Thread.currentThread().isInterrupted();
+                if (!cancelled) android.util.Log.w("LiveLyrics", "Lookup failed", error);
+                if (cancelled) return;
                 Result currentBest=progress.snapshot();
-                result=manual!=null ? new Result(manual.lyrics,"ready",3600000,true,true,manual.selectedId,manual.selectedKey)
+                result=manual!=null ? new Result(manual.lyrics,"ready",60000,false,true,manual.selectedId,manual.selectedKey)
                     : currentBest==null ? new Result(null, "unavailable", 60000) : new Result(currentBest.lyrics,"ready",60000,false);
             }
+            if (closed || generation != token || Thread.currentThread().isInterrupted()) return;
             final Result response=result;
             if (response != null && response.complete && response.lyrics != null) {
                 synchronized (CACHE) {
-                    Result existing = CACHE.get(requestedKey);
-                    if (existing == null || !existing.complete || existing.expires <= SystemClock.elapsedRealtime()) {
-                        CACHE.put(requestedKey, response);
-                    }
+                    putCacheLocked(requestedKey, response);
                 }
             }
             main.post(() -> {
                 if (closed || !active || generation != token || !key.equals(requestedKey)) return;
-                synchronized (CACHE) { CACHE.put(requestedKey, response); }
+                synchronized (CACHE) { putCacheLocked(requestedKey, response); }
                 pending=null; listener.onLyrics(response.lyrics, response.status);
             });
         });
@@ -351,7 +379,7 @@ final class LiveLyrics {
             best=new Result(chosen,"ready",120000,false,candidate.manual,candidate.selectedId,candidate.selectedKey);final Result stage=best;
             main.post(()->{
                 if(closed || !active || generation!=token || !key.equals(requestedKey))return;
-                synchronized(CACHE){CACHE.put(requestedKey,stage);}
+                synchronized(CACHE){putCacheLocked(requestedKey,stage);}
                 if(!reported){reported=true;android.util.Log.i("LiveLyrics","First lyrics source="+stage.lyrics.source()+" elapsedMs="+(SystemClock.elapsedRealtime()-started));}
                 listener.onLyrics(stage.lyrics,"ready");
             });
@@ -387,13 +415,17 @@ final class LiveLyrics {
                 String docUrl=ExtraLyricSources.lrcRedDocUrl(savedChoice.extId);
                 if(!docUrl.isEmpty()) {
                     JSONObject doc=readJson(docUrl,token,restoreDl);
-                    if(doc!=null) restored=ProviderLyrics.ttml(doc.getString("ttml"),duration,true).fromSource("LrcRed");
+                    if(doc!=null) {
+                        long refDur=savedChoice.duration>0 ? savedChoice.duration : duration;
+                        long tol=savedChoice.duration>0 ? 5000L : 15000L;
+                        restored=ProviderLyrics.ttml(doc.getString("ttml"),refDur,true,tol).fromSource("LrcRed");
+                    }
                 }
             } else if("KuGou".equals(savedChoice.provider)) {
                 String dlUrl=ExtraLyricSources.kugouDownloadUrl(savedChoice.extId,savedChoice.extKey);
                 if(!dlUrl.isEmpty()) {
                     JSONObject dl=readJson(dlUrl,token,restoreDl);
-                    restored=ExtraLyricSources.parseKugouDownload(dl,duration+15000L);
+                    restored=ExtraLyricSources.parseKugouDownload(dl,Math.max(duration,savedChoice.duration)+15000L);
                 }
             } else if(savedChoice.id>0) {
                 JSONObject savedRecord=readJson("https://lrclib.net/api/get/"+savedChoice.id,token,restoreDl);
@@ -427,11 +459,9 @@ final class LiveLyrics {
         if (!access.isEmpty() && !progress.hasWords()) try {
             String[] reference = YouTubeTrack.valid(youtubeId) ? new String[]{youtubeId, resolvedIsrc} : null;
             boolean exact = reference != null && !reference[1].isEmpty();
-            String expectedIsrc = resolvedIsrc;
             if (reference == null && !spotifyId.isEmpty()) {
                 try {
                     JSONObject mapping = readJson("https://link.binimum.org/api/v1/resolve/spotify/" + spotifyId, token, deadline - 12000);
-                    expectedIsrc = AggregateLyrics.isrc(mapping, spotifyId);
                     reference = AggregateLyrics.reference(mapping, spotifyId);
                     exact = reference != null && !reference[1].isEmpty();
                 } catch (InterruptedIOException cancelled) { throw cancelled; }
@@ -450,7 +480,7 @@ final class LiveLyrics {
 
         // Parallel Wave 1: query all primary keyless public sources concurrently (BitChord parity).
         final String baseSearchTitle = LyricMatch.searchTitle(title, artist);
-        final String searchTitle = baseSearchTitle.contains(" - ") || baseSearchTitle.contains(" / ")
+        final String searchTitle = LyricMatch.hasBilingualSeparator(baseSearchTitle)
             ? new LyricMatch().dedupeBilingualTitle(baseSearchTitle) : baseSearchTitle;
         final String primaryArtist = LyricMatch.primaryArtist(artist);
         final String videoForWave = resolvedVideo;
@@ -506,8 +536,10 @@ final class LiveLyrics {
                 } catch (InterruptedIOException cancelled) { throw cancelled; }
                 catch (Exception e) { err = true; }
                 try {
-                    String orgUrl = "https://api.betterlyrics.org/getLyrics?s=" + URLEncoder.encode(title, "UTF-8")
-                        + "&a=" + URLEncoder.encode(artist, "UTF-8") + "&al=" + URLEncoder.encode(album, "UTF-8") + "&d=" + (duration / 1000L);
+                    String orgUrl = "https://api.betterlyrics.org/getLyrics?s=" + URLEncoder.encode(searchTitle, "UTF-8")
+                        + "&a=" + URLEncoder.encode(primaryArtist, "UTF-8")
+                        + (album.isEmpty() ? "" : "&al=" + URLEncoder.encode(album, "UTF-8"))
+                        + "&d=" + (duration / 1000L);
                     JSONObject orgJson = readJson(orgUrl, token, Math.min(raceBudget, SystemClock.elapsedRealtime() + 2000L));
                     Lyrics parsed = ExtraLyricSources.parseBetterLyricsTtml(orgJson, duration);
                     if (parsed != null) return WaveOutcome.hit(parsed, true, true);
@@ -744,12 +776,7 @@ final class LiveLyrics {
                     throw new InterruptedIOException("Cancelled parallel lyrics race");
                 }
                 if (done == null) {
-                    if (!fallbackLaunched && !progress.hasSynced() && SystemClock.elapsedRealtime() >= fallbackTriggerAt) {
-                        fallbackLaunched = true;
-                        for (Callable<WaveOutcome> task : fallbackTasks) futures.add(ecs.submit(task));
-                        continue;
-                    }
-                    break;
+                    continue;
                 }
                 completed++;
                 try {
@@ -788,6 +815,7 @@ final class LiveLyrics {
             }
         } finally {
             for (Future<WaveOutcome> f : futures) f.cancel(true);
+            disconnectAll();
         }
         return new WaveSummary(instrumental, errored);
     }
@@ -797,13 +825,13 @@ final class LiveLyrics {
         long now=SystemClock.elapsedRealtime();synchronized(BLOCKED_UNTIL){Long blocked=BLOCKED_UNTIL.get("lyrics.api.dacubeking.com");if(blocked!=null && now<blocked)throw new IOException("Aggregate source cooling down");}
         long remaining=deadline-now;if(remaining<=0)throw new java.net.SocketTimeoutException("Aggregate lookup deadline");
         HttpURLConnection http=(HttpURLConnection)new URL(LyricsAccess.ORIGIN+"/v2/lyrics").openConnection();
-        activeConnections.add(http);
-        http.setConnectTimeout((int)Math.min(3000,remaining));http.setReadTimeout((int)Math.min(4000,remaining));http.setInstanceFollowRedirects(false);
-        http.setRequestMethod("POST");http.setDoOutput(true);http.setRequestProperty("Content-Type","application/x-www-form-urlencoded");
-        http.setRequestProperty("User-Agent",LyricsAccess.agent(context));http.setRequestProperty("Accept","text/event-stream");
-        byte[] body=form.getBytes(StandardCharsets.UTF_8);http.setFixedLengthStreamingMode(body.length);
         try {
-            if(closed || generation!=token)throw new InterruptedIOException("Cancelled aggregate lookup");
+            activeConnections.add(http);
+            if(closed || generation!=token || Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cancelled aggregate lookup");
+            http.setConnectTimeout((int)Math.min(3000,remaining));http.setReadTimeout((int)Math.min(4000,remaining));http.setInstanceFollowRedirects(false);
+            http.setRequestMethod("POST");http.setDoOutput(true);http.setRequestProperty("Content-Type","application/x-www-form-urlencoded");
+            http.setRequestProperty("User-Agent",LyricsAccess.agent(context));http.setRequestProperty("Accept","text/event-stream");
+            byte[] body=form.getBytes(StandardCharsets.UTF_8);http.setFixedLengthStreamingMode(body.length);
             try(java.io.OutputStream output=http.getOutputStream()){output.write(body);}
             int status=http.getResponseCode();
             if(status==401 || status==403){LyricsAccess.invalidate(context);throw new IOException("Lyrics access needs verification");}
@@ -843,22 +871,22 @@ final class LiveLyrics {
         long remaining = deadline - now;
         if (remaining <= 0) throw new java.net.SocketTimeoutException("YouTube lyrics deadline");
         HttpURLConnection http = (HttpURLConnection) new URL("https://music.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false").openConnection();
-        activeConnections.add(http);
-        http.setConnectTimeout((int) Math.min(2000L, remaining));
-        http.setReadTimeout((int) Math.min(2500L, remaining));
-        http.setInstanceFollowRedirects(false);
-        http.setRequestMethod("POST");
-        http.setDoOutput(true);
-        http.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        http.setRequestProperty("Accept", "application/json");
-        http.setRequestProperty("Origin", "https://music.youtube.com");
-        http.setRequestProperty("Referer", "https://music.youtube.com/");
-        http.setRequestProperty("User-Agent", USER_AGENT);
-        byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
-        http.setFixedLengthStreamingMode(payload.length);
         int maxBytes = "next".equals(endpoint) ? 524288 : 262144;
         try {
-            if (closed || generation != token) throw new InterruptedIOException("Cancelled YouTube lyrics lookup");
+            activeConnections.add(http);
+            if (closed || generation != token || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Cancelled YouTube lyrics lookup");
+            http.setConnectTimeout((int) Math.min(2000L, remaining));
+            http.setReadTimeout((int) Math.min(2500L, remaining));
+            http.setInstanceFollowRedirects(false);
+            http.setRequestMethod("POST");
+            http.setDoOutput(true);
+            http.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            http.setRequestProperty("Accept", "application/json");
+            http.setRequestProperty("Origin", "https://music.youtube.com");
+            http.setRequestProperty("Referer", "https://music.youtube.com/");
+            http.setRequestProperty("User-Agent", USER_AGENT);
+            byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
+            http.setFixedLengthStreamingMode(payload.length);
             try (java.io.OutputStream out = http.getOutputStream()) { out.write(payload); }
             int status = http.getResponseCode();
             if (status == 429 || status == 503) {
@@ -906,15 +934,15 @@ final class LiveLyrics {
         long remaining=deadline-now;
         if (remaining<=0) throw new java.net.SocketTimeoutException("Lyrics lookup deadline");
         HttpURLConnection http=(HttpURLConnection)url.openConnection();
-        activeConnections.add(http);
-        http.setConnectTimeout((int)Math.min(lrc ? 2500L : 1800L,remaining));
-        http.setReadTimeout((int)Math.min(lrc ? 3200L : 2600L,remaining));
-        http.setInstanceFollowRedirects(false);
-        http.setRequestProperty("User-Agent",spotify ? SpotifyAccess.agent() : USER_AGENT);
-        if(spotify){http.setRequestProperty("Authorization",spotifyAuthorization);http.setRequestProperty("App-Platform","WebPlayer");}
-        http.setRequestProperty("Accept",ttml ? "application/ttml+xml, application/xml, text/xml" : "application/json");
         try {
-            if (closed || generation!=token) throw new InterruptedIOException("Cancelled lyrics lookup");
+            activeConnections.add(http);
+            if (closed || generation!=token || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Cancelled lyrics lookup");
+            http.setConnectTimeout((int)Math.min(lrc ? 2500L : 1800L,remaining));
+            http.setReadTimeout((int)Math.min(lrc ? 3200L : 2600L,remaining));
+            http.setInstanceFollowRedirects(false);
+            http.setRequestProperty("User-Agent",spotify ? SpotifyAccess.agent() : USER_AGENT);
+            if(spotify){http.setRequestProperty("Authorization",spotifyAuthorization);http.setRequestProperty("App-Platform","WebPlayer");}
+            http.setRequestProperty("Accept",ttml ? "application/ttml+xml, application/xml, text/xml" : "application/json");
             int status=http.getResponseCode();
             if ("unison.betterlyrics.org".equals(host)) {
                 recordUnisonStatus(status, SystemClock.elapsedRealtime());
@@ -951,7 +979,6 @@ final class LiveLyrics {
             || "lyrics-api.boidu.dev".equals(host)
             || "unison.betterlyrics.org".equals(host)
             || "lrc.red".equals(host)
-            || "lyrics-api.binimum.org".equals(host)
             || "lyrics-storage.binimum.org".equals(host)
             || "lyricsplus.prjktla.my.id".equals(host)
             || "lyrics.kugou.com".equals(host)
@@ -982,19 +1009,21 @@ final class LiveLyrics {
         return new Result(scored, "ready", 3600000);
     }
     static long retryDelay(String value, long wallNow) {
-        long milliseconds=60000;
-        try {
-            long seconds=Long.parseLong(value.trim());
-            milliseconds=seconds > Long.MAX_VALUE/1000 ? Long.MAX_VALUE : Math.max(0, seconds)*1000;
-        } catch (Exception notSeconds) {
+        long milliseconds=60000L;
+        if (value != null && !value.trim().isEmpty()) {
             try {
-                java.text.SimpleDateFormat format=new java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US);
-                format.setLenient(false);
-                milliseconds=Math.max(0, format.parse(value).getTime()-wallNow);
-            } catch (Exception invalid) { /* Use the conservative default when the header is absent/invalid. */ }
+                long seconds=Long.parseLong(value.trim());
+                milliseconds=seconds > MAX_RETRY_DELAY_MS/1000L ? MAX_RETRY_DELAY_MS : Math.max(0L, seconds)*1000L;
+            } catch (Exception notSeconds) {
+                try {
+                    java.text.SimpleDateFormat format=new java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US);
+                    format.setLenient(false);
+                    milliseconds=Math.max(0L, format.parse(value.trim()).getTime()-wallNow);
+                } catch (Exception invalid) { /* Use the conservative default when the header is absent/invalid. */ }
+            }
         }
-        // Wait at least Retry-After, adding jitter without overflowing a hostile header value.
-        long jitter=(long)(Math.random()*1000);
-        return milliseconds >= Long.MAX_VALUE-jitter ? Long.MAX_VALUE : milliseconds+jitter;
+        // Cap backoff at 5 minutes so hostile or clock-skewed Retry-After headers cannot permanently lock providers.
+        long jitter=(long)(Math.random()*1000L);
+        return Math.min(MAX_RETRY_DELAY_MS, Math.min(MAX_RETRY_DELAY_MS, milliseconds)+jitter);
     }
 }

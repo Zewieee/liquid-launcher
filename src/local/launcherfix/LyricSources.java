@@ -54,17 +54,20 @@ final class LyricSources {
                 else if (i==1) result=ready(unison(info,title,artist,album,duration,null,identified));
                 else if (i==2) result=ready(bini(info,title,artist,album,duration,reader,null));
                 else {
-                    if (info.has("score")) {
+                    if (info.has("score") && !info.isNull("score")) {
+                        if (!(info.opt("score") instanceof Number)) continue;
                         double score=info.getDouble("score");
                         if (Double.isNaN(score) || Double.isInfinite(score) || score<.85 || score>1) continue;
                     }
                     Lyrics lyrics;
                     if (i==0) lyrics=ProviderLyrics.ttml(info.getString("ttml"),duration).fromSource("Better Lyrics TTML");
                     else if (i==3) {
-                        if (!"qq".equals(info.optString("provider","qq"))) continue;
+                        String prov=info.isNull("provider") ? "qq" : info.optString("provider","qq");
+                        if (!"qq".equals(prov)) continue;
                         lyrics=ProviderLyrics.qrc(info.getString("lyrics"),title,artist,duration).fromSource("Better Lyrics · QQ");
                     } else {
-                        if (!"kugou".equals(info.optString("provider","kugou"))) continue;
+                        String prov=info.isNull("provider") ? "kugou" : info.optString("provider","kugou");
+                        if (!"kugou".equals(prov)) continue;
                         lyrics=ProviderLyrics.kugou(info.getString("lyrics"),title,artist,duration).fromSource("Better Lyrics · KuGou");
                     }
                     result=new LiveLyrics.Result(lyrics.size()>0 ? lyrics : null,lyrics.size()>0 ? "ready" : "missing",3600000);
@@ -148,13 +151,21 @@ final class LyricSources {
             lyrics!=null && lyrics.size()>0 ? "ready" : "missing",3600000);
     }
     private static boolean sameArtist(String requested,String returned) {
+        if (requested==null || returned==null) return false;
         if (Lyrics.sameTrack(requested,returned)) return true;
+        boolean anyToken=false;
+        String[] creditedList=returned.split("[,;]");
         for (String artist:requested.split("[,;]")) {
+            String trimmed=artist.trim();
+            if (trimmed.isEmpty()) continue;
+            anyToken=true;
             boolean found=false;
-            for (String credited:returned.split("[,;]")) if (!artist.trim().isEmpty() && Lyrics.sameTrack(artist,credited)) found=true;
+            for (String credited:creditedList) {
+                if (!credited.trim().isEmpty() && Lyrics.sameTrack(trimmed,credited)) { found=true; break; }
+            }
             if (!found) return false;
         }
-        return true;
+        return anyToken;
     }
     private static boolean albumMatches(String requested,String returned) {
         return requested.isEmpty() || returned.isEmpty() || Lyrics.sameTrack(requested,returned);
@@ -165,20 +176,22 @@ final class LyricSources {
     private static Lyrics unison(JSONObject response,String title,String artist,String album,long duration,LyricMatch match,boolean identified) throws Exception {
         if (!response.optBoolean("success",false)) return null;
         JSONObject data=response.getJSONObject("data");
-        boolean recording=identified && "isrc".equals(data.optString("matchedBy","")) && data.optString("isrc","").matches("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}");
+        boolean recording=identified && "isrc".equals(ExtraLyricSources.jsonText(data,"matchedBy")) && ExtraLyricSources.jsonText(data,"isrc").matches("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}");
         if (data.optBoolean("hidden",false) || !recording && (match==null
-            ? !Lyrics.sameTrack(title,data.getString("song")) || !sameArtist(artist,data.getString("artist")) || !albumMatches(album,data.optString("album",""))
+            ? !Lyrics.sameTrack(title,data.getString("song")) || !sameArtist(artist,data.getString("artist")) || !albumMatches(album,ExtraLyricSources.jsonText(data,"album"))
             : !match.title(title,artist,data.getString("song")) || !match.artist(artist,data.getString("artist")))) return null;
         long candDurMs=0L;
         boolean mvDur=false;
-        if (data.has("duration")) {
+        if (data.has("duration") && !data.isNull("duration")) {
+            if (!(data.opt("duration") instanceof Number)) return null;
             double sec=data.getDouble("duration");
             boolean strictDur=durationMatches(sec,duration);
             mvDur=!strictDur && match!=null && match.recordMvFallback(title,artist,duration,data.getString("song"),data.getString("artist"),sec);
             if (!strictDur && !mvDur) return null;
             candDurMs=Math.round(sec*1000.0);
         }
-        if (data.has("matchScore")) {
+        if (data.has("matchScore") && !data.isNull("matchScore")) {
+            if (!(data.opt("matchScore") instanceof Number)) return null;
             double score=data.getDouble("matchScore");
             if (Double.isNaN(score) || Double.isInfinite(score) || score<.85 || score>1) return null;
         }
@@ -202,35 +215,43 @@ final class LyricSources {
     }
     private static Lyrics bini(JSONObject response,String title,String artist,String album,long duration,Reader reader,LyricMatch match,String[] isrcOut) throws Exception {
         JSONArray results=response.getJSONArray("results"); JSONObject selected=null, mvSelected=null;
+        boolean strictWord=false, mvWord=false;
+        double strictDelta=Double.POSITIVE_INFINITY, mvDelta=Double.POSITIVE_INFINITY;
         for (int i=0;i<Math.min(5,results.length());i++) {
             JSONObject item=results.getJSONObject(i);
-            String trackName=item.optString("track_name",""), artistName=item.optString("artist_name","");
-            double sec=item.optDouble("duration",-1);
+            String trackName=ExtraLyricSources.jsonText(item,"track_name"), artistName=ExtraLyricSources.jsonText(item,"artist_name");
+            double sec=item.opt("duration") instanceof Number ? item.getDouble("duration") : -1.0;
             boolean strict=match==null
                 ? Lyrics.sameTrack(title,trackName) && sameArtist(artist,artistName)
-                    && albumMatches(album,item.optString("album_name","")) && durationMatches(sec,duration)
+                    && albumMatches(album,ExtraLyricSources.jsonText(item,"album_name")) && durationMatches(sec,duration)
                 : match.record(title,artist,duration,trackName,artistName,sec);
             boolean mv=!strict && match!=null && match.recordMvFallback(title,artist,duration,trackName,artistName,sec);
             if (!strict && !mv) continue;
-            String isrc=item.optString("isrc",""); if (!isrc.matches("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")) continue;
-            String url=item.optString("lyricsUrl","");
+            String isrc=ExtraLyricSources.jsonText(item,"isrc"); if (!isrc.matches("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")) continue;
+            String url=ExtraLyricSources.jsonText(item,"lyricsUrl");
             if (!url.equals("https://lrc.red/s/"+isrc+".ttml") && !url.equals("https://lyrics-storage.binimum.org/"+isrc+".ttml")) continue;
+            boolean isWord="word".equals(ExtraLyricSources.jsonText(item,"timing_type"));
+            double delta=Math.abs(sec*1000.0-duration);
             if (strict) {
-                if (selected==null) selected=item;
-                if (item.optString("timing_type","").equals("word")) { selected=item; break; }
+                if (selected==null || (isWord && !strictWord) || (isWord==strictWord && delta<strictDelta)) {
+                    selected=item; strictWord=isWord; strictDelta=delta;
+                }
             } else if (selected==null) {
-                if (mvSelected==null || item.optString("timing_type","").equals("word")) mvSelected=item;
+                if (mvSelected==null || (isWord && !mvWord) || (isWord==mvWord && delta<mvDelta)) {
+                    mvSelected=item; mvWord=isWord; mvDelta=delta;
+                }
             }
         }
-        JSONObject chosen=selected!=null ? selected : mvSelected;
+        boolean exactMatch=selected!=null;
+        JSONObject chosen=exactMatch ? selected : mvSelected;
         if (chosen==null) return null;
-        if (isrcOut!=null && isrcOut.length>0) isrcOut[0]=chosen.optString("isrc","");
+        if (isrcOut!=null && isrcOut.length>0) isrcOut[0]=ExtraLyricSources.jsonText(chosen,"isrc");
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Cancelled Bini lookup");
         JSONObject body=reader.read(chosen.getString("lyricsUrl"));
         if (body==null) return null;
         Lyrics built=ProviderLyrics.ttml(body.getString("ttml"),duration,true).fromSource("BiniLyrics");
-        long candMs=Math.round(chosen.optDouble("duration",0)*1000.0);
-        return built.withQuality(LyricMatch.computeQuality(built,duration,candMs,true));
+        long candMs=chosen.opt("duration") instanceof Number ? Math.round(chosen.getDouble("duration")*1000.0) : 0L;
+        return built.withQuality(LyricMatch.computeQuality(built,duration,candMs,exactMatch));
     }
     private static String encode(String text) throws Exception { return URLEncoder.encode(text,"UTF-8"); }
 }

@@ -355,6 +355,18 @@ final class RubyLyricsView extends View {
     }
 
     @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (cascadeAnimator != null) {
+            cascadeAnimator.cancel();
+            cascadeAnimator = null;
+        }
+        cascading = false;
+        transitionFromIndex = Integer.MIN_VALUE;
+        animT = 1f;
+    }
+
+    @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w != cachedWidth) {
@@ -758,7 +770,7 @@ final class RubyLyricsView extends View {
                     cp += 1;
                 } else {
                     int count = r.surface.codePointCount(0, r.surface.length());
-                    appendBoundedSlices(slices, r.surface, r.romaji == null ? "" : r.romaji, cp, jpPaint, maxWidth);
+                    appendBoundedSlices(slices, r.surface, r.romaji == null ? "" : r.romaji, cp, jpPaint, roPaint, minRoGap, maxWidth);
                     cp += count;
                 }
             }
@@ -847,31 +859,71 @@ final class RubyLyricsView extends View {
             }
             String token = source.substring(start, i);
             int count = token.codePointCount(0, token.length());
-            appendBoundedSlices(out, token, "", cp, jpPaint, maxWidth);
+            appendBoundedSlices(out, token, "", cp, jpPaint, null, 0f, maxWidth);
             cp += count;
         }
     }
 
     private static void appendBoundedSlices(ArrayList<Slice> out, String surface, String romaji,
-                                            int cpBase, Paint jpPaint, int maxWidth) {
+                                            int cpBase, Paint jpPaint, Paint roPaint, float minRoGap, int maxWidth) {
         if (surface.isEmpty()) return;
         int totalCp = surface.codePointCount(0, surface.length());
-        if (maxWidth <= 0 || jpPaint.measureText(surface) <= maxWidth || totalCp <= 1) {
+        float jpW = jpPaint.measureText(surface);
+        float roTotalW = (romaji.isEmpty() || roPaint == null) ? 0f : roPaint.measureText(romaji) + minRoGap;
+        if (maxWidth <= 0 || (jpW <= maxWidth && roTotalW <= maxWidth) || totalCp <= 1) {
             out.add(new Slice(surface, romaji, cpBase, cpBase + totalCp, false));
             return;
         }
-        int offset = 0, cpOffset = 0;
-        while (offset < surface.length()) {
-            int chunkEnd = offset, chunkCp = 0;
-            while (chunkEnd < surface.length()) {
-                int next = surface.offsetByCodePoints(chunkEnd, 1);
-                if (chunkEnd > offset && jpPaint.measureText(surface, offset, next) > maxWidth) break;
-                chunkEnd = next;
-                chunkCp++;
+        ArrayList<String> subs = new ArrayList<>(4);
+        ArrayList<Integer> cpCounts = new ArrayList<>(4);
+        if (jpW > maxWidth) {
+            int offset = 0;
+            while (offset < surface.length()) {
+                int chunkEnd = offset, chunkCp = 0;
+                while (chunkEnd < surface.length()) {
+                    int next = surface.offsetByCodePoints(chunkEnd, 1);
+                    if (chunkEnd > offset && jpPaint.measureText(surface, offset, next) > maxWidth) break;
+                    chunkEnd = next;
+                    chunkCp++;
+                }
+                subs.add(surface.substring(offset, chunkEnd));
+                cpCounts.add(chunkCp);
+                offset = chunkEnd;
             }
-            String sub = surface.substring(offset, chunkEnd);
-            out.add(new Slice(sub, offset == 0 ? romaji : "", cpBase + cpOffset, cpBase + cpOffset + chunkCp, false));
-            offset = chunkEnd;
+        } else {
+            int pieces = Math.min(totalCp, Math.max(2, (int) Math.ceil(roTotalW / Math.max(1f, maxWidth))));
+            int offset = 0, usedCp = 0;
+            for (int p = 0; p < pieces && offset < surface.length(); p++) {
+                int targetCp = (p == pieces - 1) ? (totalCp - usedCp) : Math.max(1, (totalCp - usedCp) / (pieces - p));
+                int chunkEnd = surface.offsetByCodePoints(offset, targetCp);
+                subs.add(surface.substring(offset, chunkEnd));
+                cpCounts.add(targetCp);
+                offset = chunkEnd;
+                usedCp += targetCp;
+            }
+        }
+        int cpOffset = 0, roStart = 0, roLen = romaji.length();
+        for (int i = 0; i < subs.size(); i++) {
+            int chunkCp = cpCounts.get(i);
+            String roPart = "";
+            if (roLen > 0 && roStart < roLen) {
+                if (i == subs.size() - 1) {
+                    roPart = romaji.substring(roStart);
+                    roStart = roLen;
+                } else {
+                    int targetEnd = Math.min(roLen, Math.round((float) roLen * (cpOffset + chunkCp) / totalCp));
+                    if (roPaint != null && maxWidth > 0) {
+                        while (targetEnd > roStart + 1 && roPaint.measureText(romaji, roStart, targetEnd) + minRoGap > maxWidth) {
+                            targetEnd--;
+                        }
+                    }
+                    if (targetEnd > roStart) {
+                        roPart = romaji.substring(roStart, targetEnd);
+                        roStart = targetEnd;
+                    }
+                }
+            }
+            out.add(new Slice(subs.get(i), roPart, cpBase + cpOffset, cpBase + cpOffset + chunkCp, false));
             cpOffset += chunkCp;
         }
     }
@@ -881,7 +933,9 @@ final class RubyLyricsView extends View {
         private final float dp, sp;
         private final Paint jpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         private final Paint roPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        private final android.graphics.Rect clipRect = new android.graphics.Rect();
         private Typeface appliedBold, appliedRegular;
+        private long appliedFaceEpoch = -1L;
         private Lyrics lyrics;
         private LineBlock[] blocks;
         private float[] offsets;
@@ -898,8 +952,11 @@ final class RubyLyricsView extends View {
         }
 
         void refreshTypeface() {
+            long epoch = FontChoice.faceEpoch();
+            if (appliedFaceEpoch == epoch && appliedBold != null && appliedRegular != null) return;
             Typeface bold = FontChoice.style(getContext(), true);
             Typeface regular = FontChoice.style(getContext(), false);
+            appliedFaceEpoch = FontChoice.faceEpoch();
             if (bold == appliedBold && regular == appliedRegular) return;
             appliedBold = bold;
             appliedRegular = regular;
@@ -952,14 +1009,24 @@ final class RubyLyricsView extends View {
 
         @Override
         protected void onDraw(Canvas canvas) {
+            refreshTypeface();
             if (lyrics == null || blocks == null) return;
+            boolean hasClip = canvas.getClipBounds(clipRect);
             jpPaint.setColor(0xe6ffffff);
             roPaint.setColor(0x98ffffff);
             for (int i = 0; i < blocks.length; i++) {
                 LineBlock block = blocks[i];
                 if (block == null) continue;
                 float blockY = offsets[i];
+                if (hasClip) {
+                    if (blockY > clipRect.bottom) break;
+                    if (blockY + block.height < clipRect.top) continue;
+                }
                 for (VisualRow row : block.rows) {
+                    if (hasClip) {
+                        if (blockY + row.top > clipRect.bottom) break;
+                        if (blockY + row.bottom < clipRect.top) continue;
+                    }
                     float jpBase = blockY + row.jpBaseline;
                     float roBase = blockY + row.roBaseline;
                     for (Cell cell : row.cells) {

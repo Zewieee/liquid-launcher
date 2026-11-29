@@ -52,7 +52,7 @@ final class RustBlur {
         try {
             return blurNative(bitmap);
         }
-        catch (LinkageError | RuntimeException unavailable) {
+        catch (LinkageError | RuntimeException | OutOfMemoryError unavailable) {
             state = 2;
             Log.w(TAG, "Rust blur disabled; using Java", unavailable);
             return false;
@@ -61,7 +61,7 @@ final class RustBlur {
     static void trim() {
         if (state != 1) return;
         try { trimNative(); }
-        catch (LinkageError | RuntimeException unavailable) { state = 2; }
+        catch (LinkageError | RuntimeException | OutOfMemoryError unavailable) { state = 2; }
     }
     private static native boolean probeNative();
     private static native boolean blurNative(Bitmap bitmap);

@@ -1,12 +1,10 @@
 package local.launcherfix;
 
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
@@ -19,7 +17,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -27,7 +24,6 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import com.gathin.tvhome.ClearGlass;
 import com.gathin.tvhome.ControlCenter;
-import com.gathin.tvhome.MainActivity;
 import java.lang.ref.WeakReference;
 import java.util.Locale;
 
@@ -106,8 +102,10 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
         backdrop=new ImageView(activity);backdrop.setScaleType(ImageView.ScaleType.FIT_XY);
         backdrop.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         // Borrow the control panel's already blurred+dimmed frame; its teardown dismisses us before recycling.
-        Bitmap shot=center.shot;
-        if(shot!=null&&!shot.isRecycled())backdrop.setImageBitmap(shot);
+        synchronized(ControlPanelHelper.SHOT_LOCK){
+            Bitmap shot=center.shot;
+            if(shot!=null&&!shot.isRecycled())backdrop.setImageBitmap(shot);
+        }
         backdrop.setColorFilter(null);
         background.addView(backdrop,new FrameLayout.LayoutParams(-1,-1));
         screen.addView(background,new FrameLayout.LayoutParams(-1,-1));
@@ -130,7 +128,7 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
         if(center==null||center.activity==null||!center.open||center.activity.isFinishing()||center.activity.isDestroyed())return;
         DeviceInfoDialog previous=active.get();
         if(previous!=null&&previous.isShowing())return;
-        DeviceInfoDialog dialog=new DeviceInfoDialog(center,anchor);active=new WeakReference<>(dialog);
+        DeviceInfoDialog dialog=new DeviceInfoDialog(center,anchor);
         PopupOptimizer.registerDialog(dialog,dialog.background,dialog.panel,1f,false);
         boolean animate=PopupOptimizer.motionEnabled(center.activity);
         if(animate){
@@ -138,7 +136,9 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
             dialog.panel.setScaleX(.956f);dialog.panel.setScaleY(.956f);
             dialog.panel.setTranslationY(dialog.dp(11));
         }
-        dialog.show();Window window=dialog.getWindow();if(window!=null)window.setLayout(-1,-1);
+        dialog.show();
+        active=new WeakReference<>(dialog);
+        Window window=dialog.getWindow();if(window!=null)window.setLayout(-1,-1);
         dialog.panel.requestFocus();
         if(animate){
             dialog.panel.postOnAnimation(()->{
@@ -155,7 +155,8 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
         dialog.restoreFocus=false;dialog.dispose();PopupOptimizer.dismissImmediate(dialog,false);return true;
     }
     public static boolean dismissFromBack(Activity owner){
-        DeviceInfoDialog dialog=active.get();if(dialog==null||dialog.activity!=owner||dialog.disposed)return false;
+        DeviceInfoDialog dialog=active.get();
+        if(dialog==null||dialog.activity!=owner||dialog.disposed||!dialog.isShowing()||PopupOptimizer.isClosing(dialog))return false;
         CrystalSoundEngine.playClose(owner);PopupOptimizer.dismissAnimated(dialog,true);return true;
     }
     @Override public void onWindowFocusChanged(boolean focused){
@@ -202,7 +203,7 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
         bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams barLp=new LinearLayout.LayoutParams(-1,dp(2));barLp.setMarginStart(dp(88));barLp.bottomMargin=dp(3);
         block.addView(bar,barLp);parent.addView(block,new LinearLayout.LayoutParams(-1,0,1));
-        return new Metric(label,value,bar);
+        return new Metric(value,bar);
     }
     private void copyAvatar(ControlCenter center){
         View avatar=center.panel==null?null:center.panel.findViewWithTag("cc_reference_avatar");
@@ -237,8 +238,8 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
         if(!TextUtils.equals(view.getText(),value))view.setText(value);
     }
     private static final class Metric {
-        final TextView label,value;final ProgressBar bar;
-        Metric(TextView label,TextView value,ProgressBar bar){this.label=label;this.value=value;this.bar=bar;}
+        final TextView value;final ProgressBar bar;
+        Metric(TextView value,ProgressBar bar){this.value=value;this.bar=bar;}
         void update(String text,int amount,String description){
             changed(value,text);String spoken=description+": "+text;
             if(!TextUtils.equals(value.getContentDescription(),spoken))value.setContentDescription(spoken);

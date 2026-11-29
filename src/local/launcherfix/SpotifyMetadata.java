@@ -101,7 +101,8 @@ final class SpotifyMetadata {
             }
         }
 
-        void hold(Runnable listener, boolean wantSystem, boolean wantDirect, boolean wantGeneric) {
+        boolean hold(Runnable listener, boolean wantSystem, boolean wantDirect, boolean wantGeneric) {
+            boolean wasSystemAvailable = system.isAvailable();
             if (wantSystem) {
                 main.removeCallbacks(delayedStopSystem);
                 systemHolders.add(listener);
@@ -113,7 +114,10 @@ final class SpotifyMetadata {
                     main.postDelayed(delayedStopSystem, HANDOFF_GRACE_MS);
                 }
             }
-            if (wantDirect) {
+            boolean systemReady = system.isAvailable();
+            boolean effectiveDirect = wantDirect && !systemReady;
+            boolean effectiveGeneric = wantGeneric && !systemReady;
+            if (effectiveDirect) {
                 main.removeCallbacks(delayedStopDirect);
                 directHolders.add(listener);
                 direct.start();
@@ -124,7 +128,7 @@ final class SpotifyMetadata {
                     main.postDelayed(delayedStopDirect, HANDOFF_GRACE_MS);
                 }
             }
-            if (wantGeneric) {
+            if (effectiveGeneric) {
                 main.removeCallbacks(delayedStopGeneric);
                 genericHolders.add(listener);
                 generic.start();
@@ -135,6 +139,7 @@ final class SpotifyMetadata {
                     main.postDelayed(delayedStopGeneric, HANDOFF_GRACE_MS);
                 }
             }
+            return !wasSystemAvailable && systemReady;
         }
 
         void release(Runnable listener) {
@@ -215,6 +220,7 @@ final class SpotifyMetadata {
     private final Listener listener;
     private final Runnable poll = this::read;
     private final Runnable onHubChanged;
+    private final LinkedHashSet<Object> activeOwners = new LinkedHashSet<>();
     private volatile boolean running;
     private volatile boolean closed;
     private volatile boolean fastPoll;
@@ -284,15 +290,25 @@ final class SpotifyMetadata {
         direct = hub.direct;
         generic = hub.generic;
     }
-    void start() {
-        if (closed || running) return;
+    void start() { start(this); }
+    void stop() { stop(this); }
+    void start(Object owner) {
+        if (closed) return;
+        activeOwners.add(owner != null ? owner : this);
+        if (running) return;
         running = true; generation++; main.post(poll);
     }
-    void stop() {
+    void stop(Object owner) {
+        activeOwners.remove(owner != null ? owner : this);
+        if (!activeOwners.isEmpty()) return;
+        stopAll();
+    }
+    void stopAll() {
+        activeOwners.clear();
         running = false; generation++; main.removeCallbacks(poll);
         hub.release(onHubChanged);
     }
-    void close() { if (closed) return; closed = true; stop(); artwork = null; }
+    void close() { if (closed) return; closed = true; stopAll(); artwork = null; }
 
     private void read() {
         if (!running || closed) return;
@@ -334,21 +350,37 @@ final class SpotifyMetadata {
                     response = systemFallback;
                     connected = true;
                 } else {
-                    try {
+                    boolean requestedUnknown = !requestedSource.isEmpty()
+                        && !direct.owns(requestedSource) && !generic.owns(requestedSource);
+                    needsGeneric = requestedSource.isEmpty() || generic.owns(requestedSource) || requestedUnknown;
+                    if (!requestedUnknown) {
                         Response directFallback=null, genericFallback=null;
-                        needsGeneric = requestedSource.isEmpty() || generic.owns(requestedSource);
-                        if (requestedSource.isEmpty() || direct.owns(requestedSource))
-                            directFallback=direct.read(knownRevision,maxDecodeSide);
-                        if (needsGeneric) genericFallback=generic.read(knownRevision,maxDecodeSide,requestedSource);
-                        if (genericFallback != null && (directFallback == null
-                                || genericFallback.playback.playing() && !directFallback.playback.playing())) {
-                            response=mergeSources(genericFallback, directFallback); connected=true;
-                        } else if (directFallback != null) {
-                            response=mergeSources(directFallback, genericFallback); connected=true;
+                        try {
+                            if (requestedSource.isEmpty() || direct.owns(requestedSource))
+                                directFallback=direct.read(knownRevision,maxDecodeSide);
+                            if (needsGeneric) genericFallback=generic.read(knownRevision,maxDecodeSide,requestedSource);
+                            if (genericFallback != null && (directFallback == null
+                                    || genericFallback.playback.playing() && !directFallback.playback.playing())) {
+                                if (directFallback != null && directFallback.art != null && !directFallback.art.isRecycled()) {
+                                    directFallback.art.recycle();
+                                }
+                                response=mergeSources(genericFallback, directFallback); connected=true;
+                            } else if (directFallback != null) {
+                                if (genericFallback != null && genericFallback.art != null && !genericFallback.art.isRecycled()) {
+                                    genericFallback.art.recycle();
+                                }
+                                response=mergeSources(directFallback, genericFallback); connected=true;
+                            }
+                        } catch(Exception unavailable) {
+                            if (directFallback != null && directFallback.art != null && !directFallback.art.isRecycled()) {
+                                directFallback.art.recycle();
+                            }
+                            if (genericFallback != null && genericFallback.art != null && !genericFallback.art.isRecycled()) {
+                                genericFallback.art.recycle();
+                            }
+                            needsGeneric=true;
                         }
-                    } catch(Exception unavailable) { needsGeneric=true; }
-                    if (needsGeneric && !requestedSource.isEmpty() && !generic.owns(requestedSource) && !direct.owns(requestedSource)) {
-                        // The selected direct source is not available; let the generic browser reconnect.
+                    } else {
                         response=new Response();
                     }
                 }
@@ -356,16 +388,42 @@ final class SpotifyMetadata {
             final Response value=response;final boolean available=connected, fallbackNeeded=needsDirect, systemNeeded=needsSystem, genericNeeded=needsGeneric;
             main.post(() -> {
                 reading=false;
-                if (!running || closed) return;
-                if(token!=generation) { main.removeCallbacks(poll); main.post(poll); return; }
+                if (!running || closed) {
+                    if (!value.unchanged && value.art != null && value.art != artwork && !value.art.isRecycled()) {
+                        value.art.recycle();
+                    }
+                    return;
+                }
+                if(token!=generation) {
+                    if (!value.unchanged && value.art != null && value.art != artwork && !value.art.isRecycled()) {
+                        value.art.recycle();
+                    }
+                    main.removeCallbacks(poll); main.post(poll); return;
+                }
+                boolean systemJustReady = false;
                 if(fallbackNeeded) {
-                    hub.hold(onHubChanged, systemNeeded, !system.isAvailable(), !system.isAvailable() && genericNeeded);
+                    systemJustReady = hub.hold(onHubChanged, systemNeeded, true, genericNeeded);
                 } else {
                     hub.release(onHubChanged);
                 }
+                if (!available && systemJustReady && system.hasLiveEntries()) {
+                    main.removeCallbacks(poll);
+                    main.post(poll);
+                    return;
+                }
                 // Rebinding after a popup closes is pending, not an empty music session.
-                if (fallbackNeeded && !system.isAvailable() && (direct.isConnecting() || (genericNeeded && generic.isConnecting()) || readAgain)) {
+                if (!available && fallbackNeeded && !system.isAvailable()
+                        && (direct.isConnecting() || (genericNeeded && generic.isConnecting()) || readAgain)) {
                     if (readAgain) main.post(poll);
+                    return;
+                }
+                // Auto-fallback if a manually selected source disappeared once direct/generic settle.
+                if (!available && fallbackNeeded && !preferred.isEmpty()
+                        && !direct.isConnecting() && !generic.isConnecting()) {
+                    preferred = "";
+                    generation++;
+                    main.removeCallbacks(poll);
+                    main.post(poll);
                     return;
                 }
                 revision = value.revision;
@@ -427,113 +485,122 @@ final class SpotifyMetadata {
     static Response parse(DataInputStream input, String knownRevision, int targetMaxSide) throws Exception {
         String title, artist, nextRevision;
         Bitmap received = null; boolean retainArt = false;
-        if (input.readInt() != 0x4c4d4231) throw new IOException("Invalid media bridge version");
-        int length = input.readInt();
-        if (length < 2 || length > 24576) throw new IOException("Invalid metadata length");
-        byte[] json = new byte[length]; input.readFully(json);
-        JSONObject info = new JSONObject(new String(json, StandardCharsets.UTF_8));
-        int version=info.getInt("version");String source=info.getString("source");
-        if (version!=1 && version!=2 || version==1 && !"com.spotify.tv.android".equals(source)
-            || version==2 && !source.isEmpty() && !MediaSources.validPackage(source)) throw new IOException("Invalid metadata source");
-        title = info.getString("title"); artist = info.getString("artist"); nextRevision = info.getString("revision");
-        if (title.length() > 512 || artist.length() > 512 || !nextRevision.matches("[a-f0-9]{64}"))
-            throw new IOException("Invalid metadata fields");
-        int bytes = input.readInt();
-        if (bytes < -1 || bytes > 524288) throw new IOException("Invalid artwork size");
-        if (bytes == -1) {
-            if (!knownRevision.equals(nextRevision)) throw new IOException("Missing changed artwork");
-            retainArt = true;
-        } else if (bytes > 0) {
-            byte[] encoded = new byte[bytes]; input.readFully(encoded);
-            BitmapFactory.Options bounds = new BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(encoded, 0, bytes, bounds);
-            int maxArt = version == 1 ? 320 : 1024;
-            if (bounds.outWidth < 1 || bounds.outHeight < 1 || bounds.outWidth > maxArt || bounds.outHeight > maxArt)
-                throw new IOException("Invalid artwork dimensions");
-            int cap = Math.max(32, Math.min(maxArt, targetMaxSide));
-            int sample = 1;
-            while ((bounds.outWidth / (sample * 2)) >= cap && (bounds.outHeight / (sample * 2)) >= cap) {
-                sample *= 2;
-            }
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            Bitmap decoded = BitmapFactory.decodeByteArray(encoded, 0, bytes, opts);
-            if (decoded == null) throw new IOException("Invalid artwork");
-            int dw = decoded.getWidth(), dh = decoded.getHeight();
-            if (dw > cap || dh > cap) {
-                float scale = Math.min((float) cap / dw, (float) cap / dh);
-                int sw = Math.max(1, Math.round(dw * scale));
-                int sh = Math.max(1, Math.round(dh * scale));
-                Bitmap scaled = Bitmap.createScaledBitmap(decoded, sw, sh, true);
-                if (scaled != decoded) decoded.recycle();
-                FastPixelOps.sharpen(scaled, 0.22f);
-                received = scaled;
-            } else {
+        boolean returned = false;
+        try {
+            if (input.readInt() != 0x4c4d4231) throw new IOException("Invalid media bridge version");
+            int length = input.readInt();
+            if (length < 2 || length > 24576) throw new IOException("Invalid metadata length");
+            byte[] json = new byte[length]; input.readFully(json);
+            JSONObject info = new JSONObject(new String(json, StandardCharsets.UTF_8));
+            int version=info.getInt("version");String source=info.getString("source");
+            if (version!=1 && version!=2 || version==1 && !"com.spotify.tv.android".equals(source)
+                || version==2 && !source.isEmpty() && !MediaSources.validPackage(source)) throw new IOException("Invalid metadata source");
+            title = info.getString("title"); artist = info.getString("artist"); nextRevision = info.getString("revision");
+            if (title.length() > 512 || artist.length() > 512 || !nextRevision.matches("[a-f0-9]{64}"))
+                throw new IOException("Invalid metadata fields");
+            int bytes = input.readInt();
+            if (bytes < -1 || bytes > 524288) throw new IOException("Invalid artwork size");
+            if (bytes == -1) {
+                if (!knownRevision.equals(nextRevision)) throw new IOException("Missing changed artwork");
+                retainArt = true;
+            } else if (bytes > 0) {
+                byte[] encoded = new byte[bytes]; input.readFully(encoded);
+                BitmapFactory.Options bounds = new BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(encoded, 0, bytes, bounds);
+                int maxArt = version == 1 ? 320 : 1024;
+                if (bounds.outWidth < 1 || bounds.outHeight < 1 || bounds.outWidth > maxArt || bounds.outHeight > maxArt)
+                    throw new IOException("Invalid artwork dimensions");
+                int cap = Math.max(32, Math.min(maxArt, targetMaxSide));
+                int sample = 1;
+                while ((bounds.outWidth / (sample * 2)) >= cap && (bounds.outHeight / (sample * 2)) >= cap) {
+                    sample *= 2;
+                }
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                Bitmap decoded = BitmapFactory.decodeByteArray(encoded, 0, bytes, opts);
+                if (decoded == null) throw new IOException("Invalid artwork");
                 received = decoded;
+                int dw = decoded.getWidth(), dh = decoded.getHeight();
+                if (dw > cap || dh > cap) {
+                    float scale = Math.min((float) cap / dw, (float) cap / dh);
+                    int sw = Math.max(1, Math.round(dw * scale));
+                    int sh = Math.max(1, Math.round(dh * scale));
+                    Bitmap scaled = Bitmap.createScaledBitmap(decoded, sw, sh, true);
+                    if (scaled != decoded) {
+                        received = scaled;
+                        decoded.recycle();
+                    }
+                    FastPixelOps.sharpen(received, 0.22f);
+                }
             }
-        }
 
-        Response result = new Response();
-        result.version=version;result.source=source;
-        if(version==2) {
-            result.sessionId=info.getString("sessionId");
-            if(!result.sessionId.isEmpty() && !MediaSources.validId(result.sessionId)) throw new IOException("Invalid session");
-            org.json.JSONArray choices=info.getJSONArray("sources");
-            if(choices.length()>16)throw new IOException("Too many sources");
-            result.sources=new Source[choices.length()];java.util.HashSet<String> ids=new java.util.HashSet<>();
-            boolean selected=false;
-            for(int i=0;i<choices.length();i++) {
-                JSONObject item=choices.getJSONObject(i);
-                String id=item.getString("id"),pkg=item.getString("package"),label=item.getString("label");int state=item.getInt("state");
-                if(!MediaSources.validId(id) || !ids.add(id) || !MediaSources.validPackage(pkg) || label.length()>80 || state<0 || state>11)
-                    throw new IOException("Invalid source choice");
-                result.sources[i]=new Source(id,pkg,label,state);
-                if(id.equals(result.sessionId)){if(!pkg.equals(source))throw new IOException("Mismatched source");selected=true;}
+            Response result = new Response();
+            result.version=version;result.source=source;
+            if(version==2) {
+                result.sessionId=info.getString("sessionId");
+                if(!result.sessionId.isEmpty() && !MediaSources.validId(result.sessionId)) throw new IOException("Invalid session");
+                org.json.JSONArray choices=info.getJSONArray("sources");
+                if(choices.length()>16)throw new IOException("Too many sources");
+                result.sources=new Source[choices.length()];java.util.HashSet<String> ids=new java.util.HashSet<>();
+                boolean selected=false;
+                for(int i=0;i<choices.length();i++) {
+                    JSONObject item=choices.getJSONObject(i);
+                    String id=item.getString("id"),pkg=item.getString("package"),label=item.getString("label");int state=item.getInt("state");
+                    if(!MediaSources.validId(id) || !ids.add(id) || !MediaSources.validPackage(pkg) || label.length()>80 || state<0 || state>11)
+                        throw new IOException("Invalid source choice");
+                    result.sources[i]=new Source(id,pkg,label,state);
+                    if(id.equals(result.sessionId)){if(!pkg.equals(source))throw new IOException("Mismatched source");selected=true;}
+                }
+                if(selected!=!result.sessionId.isEmpty() || result.sessionId.isEmpty()!=source.isEmpty() || !selected && choices.length()!=0)
+                    throw new IOException("Missing selected source");
             }
-            if(selected!=!result.sessionId.isEmpty() || result.sessionId.isEmpty()!=source.isEmpty() || !selected && choices.length()!=0)
-                throw new IOException("Missing selected source");
-        }
-        result.title = title; result.artist = artist; result.revision = nextRevision;
-        if (info.has("album")) {
-            if (!(info.opt("album") instanceof String)) throw new IOException("Invalid album type");
-            result.album=info.getString("album");
-            if (result.album.length()>512) throw new IOException("Invalid album field");
-        }
-        result.art = received; result.unchanged = retainArt;
-        if (info.has("spotifyId")) {
-            Object id=info.opt("spotifyId");
-            if (!(id instanceof String) || !((String)id).matches("(?:[A-Za-z0-9]{22})?")) throw new IOException("Invalid Spotify track id");
-            result.spotifyId=(String)id;
-            if(!result.spotifyId.isEmpty() && !"com.spotify.tv.android".equals(source))throw new IOException("Wrong Spotify source");
-        }
-        if(info.has("youtubeId")) {
-            Object id=info.opt("youtubeId");
-            if(!(id instanceof String) || !((String)id).isEmpty() && (!YouTubeTrack.valid((String)id) || !YouTubeTrack.source(source)))
-                throw new IOException("Invalid YouTube track id");
-            result.youtubeId=(String)id;
-        }
-        if(info.has("liveLyric")) {
-            Object line=info.opt("liveLyric");
-            if(!(line instanceof String) || ((String)line).length()>512)
-                throw new IOException("Invalid live lyric");
-            String raw=(String)line;
-            if(!raw.isEmpty()) {
-                String clean=MediaSources.sanitizeLiveLyric(raw);
-                if(clean.isEmpty()) throw new IOException("Invalid live lyric");
-                result.liveLyric=clean;
+            result.title = title; result.artist = artist; result.revision = nextRevision;
+            if (info.has("album")) {
+                if (!(info.opt("album") instanceof String)) throw new IOException("Invalid album type");
+                result.album=info.getString("album");
+                if (result.album.length()>512) throw new IOException("Invalid album field");
+            }
+            result.art = received; result.unchanged = retainArt;
+            if (info.has("spotifyId")) {
+                Object id=info.opt("spotifyId");
+                if (!(id instanceof String) || !((String)id).matches("(?:[A-Za-z0-9]{22})?")) throw new IOException("Invalid Spotify track id");
+                result.spotifyId=(String)id;
+                if(!result.spotifyId.isEmpty() && !"com.spotify.tv.android".equals(source))throw new IOException("Wrong Spotify source");
+            }
+            if(info.has("youtubeId")) {
+                Object id=info.opt("youtubeId");
+                if(!(id instanceof String) || !((String)id).isEmpty() && (!YouTubeTrack.valid((String)id) || !YouTubeTrack.source(source)))
+                    throw new IOException("Invalid YouTube track id");
+                result.youtubeId=(String)id;
+            }
+            if(info.has("liveLyric")) {
+                Object line=info.opt("liveLyric");
+                if(!(line instanceof String) || ((String)line).length()>512)
+                    throw new IOException("Invalid live lyric");
+                String raw=(String)line;
+                if(!raw.isEmpty()) {
+                    String clean=MediaSources.sanitizeLiveLyric(raw);
+                    if(clean.isEmpty()) throw new IOException("Invalid live lyric");
+                    result.liveLyric=clean;
+                }
+            }
+            JSONObject playback = info.optJSONObject("playback");
+            if (playback != null) {
+                long duration=playback.getLong("duration"), position=playback.getLong("position"), updated=playback.getLong("updated");
+                double speed=playback.getDouble("speed"); int state=playback.getInt("state");
+                if (duration < 0 || position < -1 || updated < 0 || Double.isNaN(speed) || Double.isInfinite(speed)
+                        || Math.abs(speed) > 16 || state < 0 || state > 11) throw new IOException("Invalid playback clock");
+                if(version==2){result.actions=playback.getLong("actions");if(result.actions<0 || result.sessionId.isEmpty())throw new IOException("Invalid controls");}
+                result.playback = new MusicPlayback(true, duration, position, updated, (float)speed, state);
+            }
+            if(input.available()!=0)throw new IOException("Trailing metadata");
+            returned = true;
+            return result;
+        } finally {
+            if (!returned && received != null && !received.isRecycled()) {
+                received.recycle();
             }
         }
-        JSONObject playback = info.optJSONObject("playback");
-        if (playback != null) {
-            long duration=playback.getLong("duration"), position=playback.getLong("position"), updated=playback.getLong("updated");
-            double speed=playback.getDouble("speed"); int state=playback.getInt("state");
-            if (duration < 0 || position < -1 || updated < 0 || Double.isNaN(speed) || Double.isInfinite(speed)
-                    || Math.abs(speed) > 16 || state < 0 || state > 11) throw new IOException("Invalid playback clock");
-            if(version==2){result.actions=playback.getLong("actions");if(result.actions<0 || result.sessionId.isEmpty())throw new IOException("Invalid controls");}
-            result.playback = new MusicPlayback(true, duration, position, updated, (float)speed, state);
-        }
-        if(input.available()!=0)throw new IOException("Trailing metadata");
-        return result;
     }
 }

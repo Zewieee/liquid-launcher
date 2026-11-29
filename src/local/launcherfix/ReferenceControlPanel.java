@@ -6,7 +6,6 @@ import android.graphics.drawable.*;
 import android.os.Build;
 import android.media.AudioManager;
 import android.text.*;
-import android.text.format.DateFormat;
 import android.util.DisplayMetrics;
 import android.view.*;
 import android.widget.*;
@@ -31,10 +30,9 @@ final class ReferenceControlPanel {
  static LinearLayout build(ControlCenter c){return new ReferenceControlPanel(c).build();}
  LinearLayout column(String tag){LinearLayout l=new LinearLayout(a);l.setOrientation(LinearLayout.VERTICAL);l.setTag(tag);return l;}
  GradientDrawable surface(int color){GradientDrawable bg=new GradientDrawable();bg.setColor(color);bg.setCornerRadius(px(12));return bg;}
- StateListDrawable tileBackground(){StateListDrawable states=new StateListDrawable();states.addState(new int[]{android.R.attr.state_focused},surface(0x786e829a));states.addState(new int[]{android.R.attr.state_pressed},surface(0x927f94ac));states.addState(new int[]{},surface(TILE));return states;}
  TextView text(String value,float sp,boolean strong){TextView v=new TextView(a);v.setText(value);v.setTextSize(sp);v.setTextColor(strong?TEXT:MUTED);v.setTypeface(strong?medium:body);v.setFontFeatureSettings("tnum");v.setSingleLine(true);v.setEllipsize(TextUtils.TruncateAt.END);v.setIncludeFontPadding(false);return v;}
  TextView caption(String value){TextView v=text(value,LABEL_SP,true);v.setLetterSpacing(0.02f);v.setTextColor(ACCENT);v.setTag("cc_theme_accent");return v;}
- void focus(View v,String tag,String spoken,Runnable action){v.setTag(tag);v.setId(View.generateViewId());v.setFocusable(true);v.setClickable(true);v.setContentDescription(spoken);v.setOnClickListener(view->action.run());}
+ void focus(View v,String tag,String spoken,Runnable action){v.setTag(tag);v.setId(View.generateViewId());v.setFocusable(true);v.setClickable(true);v.setContentDescription(spoken);if(action!=null)v.setOnClickListener(view->action.run());}
  void add(LinearLayout parent,View view,int height,int top){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,height<0?height:px(height));lp.topMargin=px(top);parent.addView(view,lp);}
  LinearLayout action(String title,String subtitle,int glyph,String tag,Runnable run){
   LinearLayout box=column(tag);box.setGravity(Gravity.CENTER_VERTICAL);box.setPadding(px(12),px(8),px(12),px(8));focus(box,tag,title,run);
@@ -78,15 +76,16 @@ final class ReferenceControlPanel {
   LinearLayout row1=new LinearLayout(a);row1.setOrientation(LinearLayout.HORIZONTAL);
   TextView brightnessValue=text("—",SECONDARY_SP,false),volumeValue=text("—",SECONDARY_SP,false),pictureValue=text("",SECONDARY_SP,false);
   c.backlightValue=brightnessValue;c.volumeValue=volumeValue;c.pictureValue=pictureValue;
+  // ControlCenter.showBacklight/showVolume in smali invoke Plate.setLevel without null checks.
   c.backlightGlass=new ClearGlass.Plate(px(6),d,-1);c.volumeGlass=new ClearGlass.Plate(px(6),d,-1);
-  LinearLayout brightness=quick(t("Đèn nền","Backlight"),ControlCenter.Glyph.SUN,brightnessValue,"cc_reference_brightness",()->ControlPanelHelper.cycleOrOpenBacklight(c));
-  LinearLayout volume=quick(t("Âm lượng","Volume"),ControlCenter.Glyph.SOUND,volumeValue,"cc_reference_volume",()->ControlPanelHelper.toggleMute(c));
+  LinearLayout brightness=quick(t("Đèn nền","Backlight"),ControlCenter.Glyph.SUN,brightnessValue,"cc_reference_brightness",null);
+  LinearLayout volume=quick(t("Âm lượng","Volume"),ControlCenter.Glyph.SOUND,volumeValue,"cc_reference_volume",null);
   c.backlightSlider=brightness;c.volumeSlider=volume;
   brightness.setOnLongClickListener(v->{c.callOpenPicture();return true;});volume.setOnLongClickListener(v->{c.callOpenTv(".device.sound.SoundActivity","android.settings.SOUND_SETTINGS");return true;});
   LinearLayout picture=quick(t("Hình ảnh","Picture"),ControlCenter.Glyph.PICTURE,pictureValue,"cc_reference_picture",()->ControlPanelHelper.cycleOrOpenPicture(c));c.pictureModule=picture;
   TextView dockTile=button(t("Thanh Dock","Dock"),ControlCenter.Glyph.DOCK,ControlPanelHelper.TAG_DOCK_CARD,c::callOpenDock);
   for(View tile:new View[]{brightness,volume,picture}){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);if(tile!=brightness)lp.setMarginStart(px(5));row1.addView(tile,lp);}add(right,row1,88,0);
-  LinearLayout utilities=column("cc_reference_utilities");utilities.setPadding(px(8),px(12),px(8),px(8));utilities.setBackground(surface(TILE));TextView heading=caption(t("Điều khiển nhanh","Quick controls"));heading.setTag("cc_adjustment_status");heading.setTextSize(SECONDARY_SP);heading.setPadding(px(12),0,px(12),px(8));utilities.addView(heading,new LinearLayout.LayoutParams(-1,-2));
+  LinearLayout utilities=column("cc_reference_utilities");utilities.setPadding(px(8),px(12),px(8),px(8));utilities.setBackground(surface(TILE));TextView heading=caption(t("Điều khiển nhanh","Quick controls"));heading.setTextSize(SECONDARY_SP);heading.setPadding(px(12),0,px(12),px(8));utilities.addView(heading,new LinearLayout.LayoutParams(-1,-2));
   TextView inputs=button(t("Nguồn vào","Inputs"),ControlCenter.Glyph.INPUT,"cc_reference_inputs",c::callOpenInputs),tv=button(t("Cài đặt TV","TV settings"),ControlCenter.Glyph.GEAR,ControlPanelHelper.TAG_TV_SETTINGS,c::callOpenSettings),home=button(t("Cài đặt Launcher","Launcher settings"),ControlCenter.Glyph.SLIDERS,ControlPanelHelper.TAG_HOME_SETTINGS,c::callOpenLauncherSettings);
   for(TextView button:new TextView[]{dockTile,inputs,tv,home}){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,0,1);if(button!=dockTile)lp.topMargin=px(5);utilities.addView(button,lp);}LinearLayout.LayoutParams utilLp=new LinearLayout.LayoutParams(-1,0,1);utilLp.topMargin=px(8);right.addView(utilities,utilLp);
   new AdjustmentMode(brightness,heading,vi,c::callNudgeBacklight,()->c.canSetBacklight,c::callOpenPicture);

@@ -28,7 +28,7 @@ final class RustVideo {
                 Log.i("LiquidRustVideo","Rust video draw active");
             }
             return success;
-        } catch (LinkageError | RuntimeException error) {
+        } catch (Throwable error) {
             state=2;
             Log.w("LiquidRustVideo","Video draw using Java",error);
             return false;

@@ -20,6 +20,7 @@ final class LyricsAccess {
     static final String ORIGIN="https://lyrics.api.dacubeking.com";
     private static final String CHALLENGE=ORIGIN+"/challenge", PREFS="lyrics_access";
     static long expiresAt(String jwt) {
+        if (jwt == null) return 0;
         try {
             if (jwt.length()>8192 || !jwt.matches("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")) return 0;
             byte[] payload=android.util.Base64.decode(jwt.split("\\.")[1],android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP);
@@ -34,6 +35,7 @@ final class LyricsAccess {
         return expiresAt(jwt)>System.currentTimeMillis()+60000 ? jwt : "";
     }
     static String agent(Context context) {
+        if (context==null) return "LiquidLauncher/115 (Android TV lyrics)";
         return context.getSharedPreferences(PREFS,0).getString("agent","LiquidLauncher/115 (Android TV lyrics)");
     }
     static void invalidate(Context context) {
@@ -46,7 +48,13 @@ final class LyricsAccess {
             && uri.getUserInfo()==null && (uri.getPort()==-1 || uri.getPort()==443) && "/challenge".equals(uri.getPath());
     }
     static Dialog show(Activity owner,boolean vi,Runnable complete) {
-        if (System.currentTimeMillis()<owner.getSharedPreferences(PREFS,0).getLong("retry_until",0)) {
+        SharedPreferences prefs=owner.getSharedPreferences(PREFS,0);
+        long now=System.currentTimeMillis(), retryUntil=prefs.getLong("retry_until",0);
+        if (retryUntil>now && retryUntil-now>300_000L) {
+            prefs.edit().remove("retry_until").apply();
+            retryUntil=0;
+        }
+        if (now<retryUntil) {
             Toast.makeText(owner,vi ? "Nguồn lời đang giới hạn truy cập; thử lại sau" : "Lyrics access is rate limited; try later",Toast.LENGTH_LONG).show(); return null;
         }
         Verification session=new Verification(owner,vi,complete); session.open(); return session.dialog;
@@ -54,7 +62,12 @@ final class LyricsAccess {
     private static final class Verification {
         final Activity owner; final boolean vi; final Runnable complete; final Dialog dialog;
         final Handler main=new Handler(Looper.getMainLooper());
-        final ExecutorService worker=Executors.newSingleThreadExecutor();
+        final ExecutorService worker=Executors.newSingleThreadExecutor(task->{
+            Thread t=new Thread(task,"lyrics-access");
+            t.setPriority(Thread.MIN_PRIORITY);
+            t.setDaemon(true);
+            return t;
+        });
         final String nonce=UUID.randomUUID().toString();
         WebView web; TextView status; volatile boolean closed; boolean exchanging;
         volatile HttpURLConnection connection;
@@ -176,13 +189,31 @@ final class LyricsAccess {
         }
         void finish(boolean success,String message) {
             if (closed) return;
-            if (message!=null) Toast.makeText(owner,message,Toast.LENGTH_LONG).show();
-            if (dialog.isShowing()) dialog.dismiss(); else dispose();
+            boolean alive=owner!=null && !owner.isFinishing() && !owner.isDestroyed();
+            if (message!=null && alive) Toast.makeText(owner,message,Toast.LENGTH_LONG).show();
+            if (alive && dialog.isShowing()) {
+                try { dialog.dismiss(); } catch (Exception ignored) { dispose(); }
+            } else {
+                dispose();
+            }
         }
         void dispose() {
             if (closed) return; closed=true; main.removeCallbacksAndMessages(null);
-            HttpURLConnection current=connection; connection=null; if(current!=null)current.disconnect(); worker.shutdownNow();
-            if (web!=null) { web.stopLoading(); web.removeJavascriptInterface("LiquidLyrics"); web.destroy(); web=null; }
+            final HttpURLConnection current=connection; connection=null;
+            if (current!=null) {
+                Thread closer=new Thread(()->{ try { current.disconnect(); } catch (Exception ignored) {} },"lyrics-access-close");
+                closer.setDaemon(true);
+                closer.start();
+            }
+            worker.shutdownNow();
+            if (web!=null) {
+                web.stopLoading();
+                web.removeJavascriptInterface("LiquidLyrics");
+                ViewParent parent=web.getParent();
+                if (parent instanceof ViewGroup) ((ViewGroup)parent).removeView(web);
+                web.destroy();
+                web=null;
+            }
             complete.run();
         }
     }

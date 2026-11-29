@@ -37,7 +37,8 @@ final class AggregateLyrics {
             if(!catalogue && !(data.opt("duration") instanceof Number))return null;
             if(data.has("duration") && (!(data.opt("duration") instanceof Number) || !match.record(title,artist,duration,
                 data.getString("song"),data.getString("artist"),data.getDouble("duration"))))return null;
-            if(data.has("matchScore")) {
+            if(data.has("matchScore") && !data.isNull("matchScore")) {
+                if(!(data.opt("matchScore") instanceof Number))return null;
                 double score=data.getDouble("matchScore");if(Double.isNaN(score) || Double.isInfinite(score) || score<.95 || score>1)return null;
             }
             String video=data.getString("videoId");if(!YouTubeTrack.valid(video))return null;
@@ -78,10 +79,11 @@ final class AggregateLyrics {
                     if(!metadataMatches(info,title,artist,duration)){
                         android.util.Log.i("AggregateLyrics","Metadata did not match current recording");return missing();
                     }
-                    matchedTitle=info.optString("song",title);matchedArtist=info.optString("artist",artist);
+                    if(info.opt("song") instanceof String)matchedTitle=info.getString("song");
+                    if(info.opt("artist") instanceof String)matchedArtist=info.getString("artist");
                     continue;
                 }
-                String provider=info.optString("provider","");
+                String provider=ExtraLyricSources.jsonText(info,"provider");
                 if(!Arrays.asList("musixmatch","lrclib","golyrics","binimum","qq","kugou").contains(provider)){
                     android.util.Log.i("AggregateLyrics","Other event keys="+info.names()+" videoReference="+info.toString().toLowerCase(Locale.ROOT).contains("video"));continue;
                 }
@@ -114,12 +116,13 @@ final class AggregateLyrics {
     }
     private static boolean metadataMatches(JSONObject info,String title,String artist,long duration) {
         try {
-            if(info.has("duration")) {
+            if(info.has("duration") && !info.isNull("duration")) {
+                if(!(info.opt("duration") instanceof Number))return false;
                 double seconds=info.getDouble("duration");
                 if(Double.isNaN(seconds)||Double.isInfinite(seconds)||Math.abs(seconds*1000-duration)>2000)return false;
             }
             LyricMatch match=new LyricMatch();
-            if(info.has("song") && (!(info.opt("song") instanceof String) || !match.title(title,info.getString("song"))))return false;
+            if(info.has("song") && (!(info.opt("song") instanceof String) || !match.title(title,artist,info.getString("song"))))return false;
             if(info.has("artist") && (!(info.opt("artist") instanceof String) || !match.artist(artist,info.getString("artist"))))return false;
             return true;
         }catch(Exception invalid){return false;}

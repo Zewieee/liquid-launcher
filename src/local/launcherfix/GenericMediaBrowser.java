@@ -36,7 +36,6 @@ import java.util.UUID;
  */
 final class GenericMediaBrowser {
     private static final String MEDIA_BROWSER_ACTION = "android.media.browse.MediaBrowserService";
-    private static final String BIND_MEDIA_BROWSER = "android.permission.BIND_MEDIA_BROWSER_SERVICE";
     private static final long CONNECT_TIMEOUT_MS = 4500L;
     static final long MEDIA_FIRST_COOLDOWN_MS = 15_000L;
     static final long MEDIA_REPEAT_COOLDOWN_MS = 60_000L;
@@ -78,6 +77,9 @@ final class GenericMediaBrowser {
         final MediaController controller;
         final String id, packageName, serviceName, label;
         MediaController.Callback callback;
+        volatile boolean probed;
+        volatile boolean hasTrack;
+        volatile boolean activePlayback;
         Entry(MediaController controller, String id, String packageName, String serviceName, String label) {
             this.controller = controller; this.id = id;
             this.packageName = packageName; this.serviceName = serviceName; this.label = label;
@@ -149,10 +151,11 @@ final class GenericMediaBrowser {
             try {
                 MediaMetadata m = e.controller.getMetadata();
                 PlaybackState s = e.controller.getPlaybackState();
-                if (m == null || s == null) continue;
-                CharSequence t = m.getText(MediaMetadata.METADATA_KEY_TITLE);
-                if (t == null || t.length() == 0) t = m.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
-                if (t == null || t.length() == 0) continue;
+                boolean hasTitle = hasNonEmptyTitle(m);
+                e.hasTrack = hasTitle;
+                e.activePlayback = isActivePlayback(s);
+                e.probed = true;
+                if (m == null || s == null || !hasTitle || !MochyMediaBrowser.validState(s)) continue;
                 ready.add(e);
                 metas.add(m);
                 states.add(s);
@@ -201,40 +204,52 @@ final class GenericMediaBrowser {
         try {
             PlaybackState state = entry.controller.getPlaybackState();
             if (!MochyMediaBrowser.canControl(entry.id, id, state, key)) return false;
-            MediaController.TransportControls controls = entry.controller.getTransportControls();
-            if (key == 87) controls.skipToNext();
-            else if (key == 88) controls.skipToPrevious();
-            else if (key == 89 || key == 90) {
-                MediaMetadata meta = entry.controller.getMetadata();
-                long duration = meta == null ? 0L : Math.max(0L, meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
-                long target = MediaSources.seekTarget(state.getPosition(), state.getLastPositionUpdateTime(),
-                    state.getPlaybackSpeed(), state.getState(), duration, SystemClock.elapsedRealtime(), key);
-                if (target < 0L) return false;
-                controls.seekTo(target);
-            }
-            else if (state.getState() == PlaybackState.STATE_PLAYING) controls.pause();
-            else controls.play();
-            return true;
+            return MochyMediaBrowser.dispatchControl(entry.controller, state, key);
         } catch (Exception ignored) { return false; }
     }
 
     private void reconcile() {
         if (!wanted) return;
-        if (slots.size() >= MAX_CANDIDATES) return;
         long now = SystemClock.elapsedRealtime();
         long[] nextRetryHolder = new long[]{Long.MAX_VALUE};
-        List<Candidate> fresh = discoverFresh(context, now, nextRetryHolder);
+        List<String> recent = RecentApps.list(context);
+        String last = lastConnectedPackage;
+        List<Candidate> fresh = discoverFresh(context, now, nextRetryHolder, last, recent);
         if (fresh.isEmpty()) {
             scheduleNextRetry(nextRetryHolder[0], now);
             return;
         }
         final long attempt = generation == 0L ? ++generation : generation;
-        for (int i = 0; i < fresh.size() && slots.size() < MAX_CANDIDATES; i++) {
+        for (int i = 0; i < fresh.size(); i++) {
             Candidate candidate = fresh.get(i);
             if (hasSlot(candidate.key)) continue;
+            if (slots.size() >= MAX_CANDIDATES) {
+                Slot victim = findEvictableSlot(packagePriority(candidate.service.packageName, last, recent), last, recent);
+                if (victim == null) break;
+                cleanupSlot(victim);
+                slots.remove(victim);
+                publishEntries();
+            }
             connectSlot(candidate, attempt);
         }
         scheduleNextRetry(nextRetryHolder[0], now);
+    }
+
+    private Slot findEvictableSlot(int incomingPriority, String last, List<String> recent) {
+        Slot worst = null;
+        int worstPriority = incomingPriority;
+        for (int i = 0; i < slots.size(); i++) {
+            Slot s = slots.get(i);
+            if (s.connecting || s.entry == null || !s.entry.probed || s.entry.hasTrack || s.entry.activePlayback) {
+                continue;
+            }
+            int prio = packagePriority(s.candidate.service.packageName, last, recent);
+            if (prio > worstPriority) {
+                worstPriority = prio;
+                worst = s;
+            }
+        }
+        return worst;
     }
 
     private void scheduleNextRetry(long nextRetryAt, long now) {
@@ -354,14 +369,20 @@ final class GenericMediaBrowser {
             String label = appLabel(context, service.packageName);
             final Entry entry = new Entry(controller, id, service.packageName, service.name, label);
             entry.callback = new MediaController.Callback() {
-                @Override public void onMetadataChanged(MediaMetadata value) { if (valid(attempt)) changed.run(); }
-                @Override public void onPlaybackStateChanged(PlaybackState value) { if (valid(attempt)) changed.run(); }
+                @Override public void onMetadataChanged(MediaMetadata value) {
+                    entry.probed = true;
+                    entry.hasTrack = hasNonEmptyTitle(value);
+                    if (valid(attempt)) changed.run();
+                }
+                @Override public void onPlaybackStateChanged(PlaybackState value) {
+                    entry.activePlayback = isActivePlayback(value);
+                    if (valid(attempt)) changed.run();
+                }
                 @Override public void onSessionDestroyed() { if (valid(attempt) && slot.entry == entry) dropSlot(slot, false); }
             };
             controller.registerCallback(entry.callback, main);
             slot.entry = entry;
             clearFailure(slot.candidate.key);
-            if (controller.getMetadata() != null) lastConnectedPackage = service.packageName;
             android.util.Log.i("GenericMedia", "Connected " + service.packageName + (viaMedia3 ? " (media3)" : " (browser)"));
             publishEntries();
             changed.run();
@@ -454,8 +475,22 @@ final class GenericMediaBrowser {
 
     private boolean valid(long attempt) { return wanted && generation == attempt; }
 
-    static int packagePriority(String pkg, String lastPkg, List<String> recent, boolean coolingDown) {
-        if (coolingDown) return 4000;
+    private static boolean hasNonEmptyTitle(MediaMetadata m) {
+        if (m == null) return false;
+        CharSequence t = m.getText(MediaMetadata.METADATA_KEY_TITLE);
+        if (t == null || t.length() == 0) t = m.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+        return t != null && t.length() > 0;
+    }
+
+    private static boolean isActivePlayback(PlaybackState s) {
+        if (s == null) return false;
+        int st = s.getState();
+        return st == PlaybackState.STATE_PLAYING
+            || st == PlaybackState.STATE_BUFFERING
+            || st == PlaybackState.STATE_CONNECTING;
+    }
+
+    static int packagePriority(String pkg, String lastPkg, List<String> recent) {
         if (pkg != null && pkg.equals(lastPkg)) return 0;
         if (recent != null && pkg != null) {
             int idx = recent.indexOf(pkg);
@@ -463,6 +498,10 @@ final class GenericMediaBrowser {
         }
         if (looksLikeMediaPlayer(pkg)) return 500;
         return 1000;
+    }
+
+    static int packagePriority(String pkg, String lastPkg, List<String> recent, boolean coolingDown) {
+        return coolingDown ? 4000 : packagePriority(pkg, lastPkg, recent);
     }
 
     static boolean looksLikeMediaPlayer(String pkg) {
@@ -481,7 +520,8 @@ final class GenericMediaBrowser {
             || lower.contains("smarttube") || lower.contains("youtube") || lower.contains("newpipe");
     }
 
-    private static List<Candidate> discoverFresh(Context context, long now, long[] nextRetryOut) {
+    private static List<Candidate> discoverFresh(Context context, long now, long[] nextRetryOut,
+                                                 String last, List<String> recent) {
         LinkedHashMap<String, Candidate> merged = new LinkedHashMap<>();
         String selfPkg = context.getPackageName();
         PackageManager pm = context.getPackageManager();
@@ -503,10 +543,8 @@ final class GenericMediaBrowser {
         if (nextRetryOut != null && nextRetryOut.length > 0) nextRetryOut[0] = earliestRetry;
         if (fresh.isEmpty()) return Collections.emptyList();
 
-        final List<String> recent = RecentApps.list(context);
-        final String last = lastConnectedPackage;
         fresh.sort(Comparator
-            .comparingInt((Candidate c) -> packagePriority(c.service.packageName, last, recent, false))
+            .comparingInt((Candidate c) -> packagePriority(c.service.packageName, last, recent))
             .thenComparingInt(c -> c.media3Action != null ? 0 : 1)
             .thenComparing(c -> c.service.packageName)
             .thenComparing(c -> c.service.name));
@@ -526,7 +564,7 @@ final class GenericMediaBrowser {
             ServiceInfo service = item.serviceInfo;
             if (service == null || !service.exported || !MediaSources.validPackage(service.packageName)) continue;
             if (selfPkg.equals(service.packageName) || MochyMediaBrowser.PACKAGE.equals(service.packageName)) continue;
-            if (service.permission != null && !BIND_MEDIA_BROWSER.equals(service.permission)) continue;
+            if (service.permission != null && !service.permission.isEmpty()) continue;
             String key = componentKey(service.packageName, service.name);
             Candidate prev = merged.get(key);
             if (prev == null) {

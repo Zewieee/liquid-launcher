@@ -48,7 +48,7 @@ final class RustPixels {
                 if (lensState != 1) Log.w("LiquidRustPixels", "Lens parity unavailable; using Java");
             }
             boolean success = lensState == 1 && lensNative(src,dst,g.alpha,g.offsetX,g.offsetY,g.dispersion,
-                g.specular,sw,sh,g.width,g.height,x,y,lw,lh,strength,glass);
+                sw,sh,g.width,g.height,x,y,lw,lh,strength,glass);
             if (success && !lensLogged) {
                 lensLogged = true;
                 Log.i("LiquidRustPixels", "Lens backend=Rust; first image processed");
@@ -95,7 +95,7 @@ final class RustPixels {
             float x=(mode&2)==0 ? -4 : 16, y=(mode&2)==0 ? -3 : 10;
             float strength=(mode&4)==0 ? 0 : 7, glass=(mode&1)==0 ? 0 : 1;
             FastPixelOps.lensJava(src,java,g,23,17,x,y,20,14,strength,glass);
-            if (!lensNative(src,rust,g.alpha,g.offsetX,g.offsetY,g.dispersion,g.specular,
+            if (!lensNative(src,rust,g.alpha,g.offsetX,g.offsetY,g.dispersion,
                     23,17,13,9,x,y,20,14,strength,glass) || !Arrays.equals(java,rust)) return false;
         }
         return true;
@@ -103,6 +103,6 @@ final class RustPixels {
     private static native boolean recolourNative(int[] pixels,int w,int h,int color,
         boolean transparent,boolean glass,boolean found,int red,int green,int blue);
     private static native boolean lensNative(int[] src,int[] dst,int[] alpha,float[] ox,float[] oy,
-        float[] dispersion,float[] specular,int sw,int sh,int w,int h,
+        float[] dispersion,int sw,int sh,int w,int h,
         float x,float y,float lw,float lh,float strength,float glass);
 }

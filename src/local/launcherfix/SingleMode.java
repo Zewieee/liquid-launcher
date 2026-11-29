@@ -9,6 +9,7 @@ public final class SingleMode {
     private SingleMode() {}
 
     public static void initialize(Context context) {
+        if (context == null) return;
         SharedPreferences prefs = context.getSharedPreferences("launcher_settings", 0);
         boolean first = prefs.getInt(MIGRATION_KEY, 0) < 1;
         boolean legacy = prefs.contains("launcher_lite_mode");
@@ -23,7 +24,7 @@ public final class SingleMode {
                 .putInt(MIGRATION_KEY, 1)
                 .putLong("settings_revision", prefs.getLong("settings_revision", 0) + 1);
         }
-        if (!editor.commit()) android.util.Log.w("TvHome.SingleMode", "Visual settings migration was not persisted; retry on next process start");
+        editor.apply();
     }
 
     public static float factor(int width) {

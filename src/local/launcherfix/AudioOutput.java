@@ -65,6 +65,7 @@ final class AudioOutput {
         if (target != SPEAKER && target != SPDIF) return false;
         int previous = current(context);
         if (previous < 0) return false;
+        if (previous == target) return true;
         AudioManager audio = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         if (audio == null) return false;
         Method wired;

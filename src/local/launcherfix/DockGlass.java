@@ -11,19 +11,16 @@ import com.gathin.tvhome.LiquidGlassRoot;
 
 /** Transparent clear-glass style shared by the app and clock docks. */
 public final class DockGlass {
-    private static final RectF VIDEO_BOUNDS = new RectF();
     private DockGlass() {}
 
     public static boolean drawVideoClock(Canvas canvas, View owner, Rect bounds,
                                          LiquidGlassRoot.Surface surface) {
-        if (!ControlPanelHelper.TAG_CLOCK_PILL.equals(owner.getTag())
+        if (owner == null || !ControlPanelHelper.TAG_CLOCK_PILL.equals(owner.getTag())
                 || !LiveWallpaper.hasVideoVisual(owner.getContext())) return false;
         // Software lens captures cannot include TextureView video; keep the clock transparent.
-        if (surface.root != null || surface.front != null || surface.spare != null)
+        if (surface != null && (surface.root != null || surface.front != null || surface.spare != null))
             LiquidGlassRoot.releaseSurface(surface);
-        VIDEO_BOUNDS.set(bounds);
-        return draw(canvas, VIDEO_BOUNDS, VIDEO_BOUNDS.height() / 2f,
-            owner.getResources().getDisplayMetrics().density, 1);
+        return true;
     }
 
     public static boolean draw(Canvas canvas, RectF bounds, float radius, float density, int style) {

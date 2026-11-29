@@ -1,38 +1,25 @@
 package local.launcherfix;
 
 import android.app.Activity;
-import android.app.Dialog;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.SharedPreferences;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
-import android.os.AsyncTask;
-import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
-import android.util.TypedValue;
-import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.View;
-import android.view.ViewGroup;
-import android.view.Window;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
 import android.widget.Toast;
 
-import com.gathin.tvhome.ControlCenter;
 import com.gathin.tvhome.ClearGlass;
 import com.gathin.tvhome.MainActivity;
 import com.gathin.tvhome.WallpaperPopup;
 
 import java.io.File;
 import java.io.FileFilter;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -41,12 +28,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.WeakHashMap;
-import java.lang.ref.WeakReference;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Future;
 import java.util.function.BiConsumer;
-import android.os.Handler;
-import android.os.Looper;
 
 public final class WallpaperCollectionHelper {
 
@@ -420,27 +404,48 @@ public final class WallpaperCollectionHelper {
     private static final Handler UI=new Handler(Looper.getMainLooper());
     private static final WeakHashMap<Activity,Action> ACTIONS=new WeakHashMap<>();
     private static final WeakHashMap<Activity,WeakReference<WallpaperPopup>> POPUPS=new WeakHashMap<>();
-    public static void onPopupCreated(Activity owner,WallpaperPopup popup){WeakReference<WallpaperPopup> previous=POPUPS.put(owner,new WeakReference<>(popup));WallpaperPopup old=previous==null?null:previous.get();if(old!=null&&old!=popup)old.cancelPending();}
-    public static void onPopupClosed(Activity owner,WallpaperPopup popup,boolean continuation){WeakReference<WallpaperPopup> ref=POPUPS.get(owner);if(ref!=null&&ref.get()==popup){POPUPS.remove(owner);cancelActions(owner);if(!continuation&&owner instanceof MainActivity)WallpaperLoads.cancelTransition(((MainActivity)owner).wallpaperPlayer);}}
-    public static boolean cancelPopup(Activity owner){if(owner instanceof MainActivity)WallpaperLoads.cancelTransition(((MainActivity)owner).wallpaperPlayer);WeakReference<WallpaperPopup> ref=POPUPS.remove(owner);WallpaperPopup popup=ref==null?null:ref.get();if(popup==null)return false;popup.cancelPending();return true;}
+    public static void onPopupCreated(Activity owner,WallpaperPopup popup){if(owner==null)return;WeakReference<WallpaperPopup> previous=POPUPS.put(owner,new WeakReference<>(popup));WallpaperPopup old=previous==null?null:previous.get();if(old!=null&&old!=popup)old.cancelPending();}
+    public static void onPopupClosed(Activity owner,WallpaperPopup popup,boolean continuation){if(owner==null)return;WeakReference<WallpaperPopup> ref=POPUPS.get(owner);if(ref!=null&&ref.get()==popup){POPUPS.remove(owner);cancelActions(owner);if(!continuation&&owner instanceof MainActivity)WallpaperLoads.cancelTransition(((MainActivity)owner).wallpaperPlayer);}}
+    public static boolean cancelPopup(Activity owner){if(owner==null)return false;if(owner instanceof MainActivity)WallpaperLoads.cancelTransition(((MainActivity)owner).wallpaperPlayer);WeakReference<WallpaperPopup> ref=POPUPS.remove(owner);WallpaperPopup popup=ref==null?null:ref.get();if(popup==null)return false;popup.cancelPending();return true;}
     private static final class Action {
         volatile boolean cancelled;Future<?> future;
         void cancel(){cancelled=true;if(future!=null){future.cancel(true);if(future instanceof Runnable)CollectionDialog.WORKER.remove((Runnable)future);}}
     }
-    public static boolean cancelActions(Activity activity){Action action=ACTIONS.remove(activity);if(action==null)return false;action.cancel();return true;}
+    public static boolean cancelActions(Activity activity){
+        if(activity==null)return false;
+        Action action;
+        synchronized(ACTIONS){action=ACTIONS.remove(activity);}
+        if(action==null)return false;
+        action.cancel();
+        return true;
+    }
     private static <T> void prepare(Activity activity,Callable<T> work,BiConsumer<Activity,T> publish){
-        if(activity.isFinishing()||activity.isDestroyed())return;
-        cancelActions(activity);Action action=new Action();ACTIONS.put(activity,action);WeakReference<Activity> owner=new WeakReference<>(activity);
+        if(activity==null||activity.isFinishing()||activity.isDestroyed())return;
+        cancelActions(activity);Action action=new Action();
+        synchronized(ACTIONS){ACTIONS.put(activity,action);}
+        WeakReference<Activity> owner=new WeakReference<>(activity);
         action.future=CollectionDialog.WORKER.submit(()->{
             if(action.cancelled)return;T result=null;Exception failure=null;
             try{result=work.call();}catch(Exception error){failure=error;}
             final T output=result;final Exception problem=failure;
-            UI.post(()->{Activity a=owner.get();if(a==null||action.cancelled||ACTIONS.get(a)!=action)return;ACTIONS.remove(a);
+            UI.post(()->{
+                Activity a=owner.get();
+                if(a==null||action.cancelled)return;
+                synchronized(ACTIONS){
+                    if(ACTIONS.get(a)!=action)return;
+                    ACTIONS.remove(a);
+                }
                 if(a.isFinishing()||a.isDestroyed()||(a instanceof MainActivity&&!((MainActivity)a).started))return;
                 if(problem!=null){android.util.Log.w("TvHome.Collections","Wallpaper action failed",problem);Toast.makeText(a,"Could not load wallpaper. Try again.",Toast.LENGTH_SHORT).show();return;}
                 try{publish.accept(a,output);}catch(RuntimeException error){android.util.Log.w("TvHome.Collections","Wallpaper publication failed",error);Toast.makeText(a,"Could not apply wallpaper.",Toast.LENGTH_SHORT).show();}
             });
         });
+    }
+    private static boolean isKnownCollection(Collection col){
+        List<Collection> cached=sCachedCollections;
+        if(cached==null||col==null)return false;
+        for(Collection item:cached)if(java.util.Objects.equals(item.id,col.id))return true;
+        return false;
     }
     private static final class Choice {
         final Collection collection;final File file;final String signature;
@@ -457,9 +462,7 @@ public final class WallpaperCollectionHelper {
         boolean targetVideo=WallpaperMedia.isVideo(file);
         if(targetVideo)LiveWallpaperPicker.selectVideo(act,file);else LiveWallpaperPicker.selectImage(act);
         if(col!=null){
-            boolean known=false;List<Collection> cached=sCachedCollections;
-            if(cached!=null)for(Collection item:cached)if(java.util.Objects.equals(item.id,col.id)){known=true;break;}
-            if(!col.isDefault&&!known)addCustomFolder(act,col.folder.getAbsolutePath());
+            if(!col.isDefault&&col.folder!=null&&!isKnownCollection(col))addCustomFolder(act,col.folder.getAbsolutePath());
             act.getSharedPreferences(PREFS_COLLECTIONS,0).edit().putString(KEY_ACTIVE_COLLECTION_ID,col.id).apply();
         }
         act.getSharedPreferences(PREFS_ROTATION,0).edit().putString("collection",choice.signature).putString("image",file.getName()).putLong("changed",System.currentTimeMillis()).apply();
@@ -510,6 +513,14 @@ public final class WallpaperCollectionHelper {
         Context app=activity.getApplicationContext();prepare(activity,()->scanCollections(app,false),(owner,ignored)->WallpaperPopup.showPrepared(owner));
     }
     public static void rotateWallpaper(Activity activity){
+        rotateWallpaper(activity,false);
+    }
+
+    public static void rotateWallpaperSilent(Activity activity){
+        rotateWallpaper(activity,true);
+    }
+
+    private static void rotateWallpaper(Activity activity,final boolean silent){
         if(activity==null)return;
         if(activity instanceof MainActivity){com.gathin.tvhome.WallpaperPlayer p=((MainActivity)activity).wallpaperPlayer;if(p!=null&&p.transitioning)return;}
         Context app=activity.getApplicationContext();
@@ -517,43 +528,13 @@ public final class WallpaperCollectionHelper {
             String current=app.getSharedPreferences(PREFS_ROTATION,0).getString("image","");
             File next=com.gathin.tvhome.Shamsi.pick(col.files,current,"sequential",new java.util.Random());
             return next==null?null:choice(app,next);
-        },(owner,selected)->{if(selected==null){showPopup(owner);return;}
+        },(owner,selected)->{if(selected==null){if(!silent)showPopup(owner);return;}
             if(owner instanceof MainActivity && ((MainActivity)owner).wallpaperPlayer!=null && ((MainActivity)owner).wallpaperPlayer.transitioning)return;
             boolean animate=owner instanceof MainActivity && !WallpaperMedia.isVideo(selected.file) && !LiveWallpaper.hasVideoVisual(owner)
                 && DockWallpaperTransition.canAnimate((MainActivity)owner,selected.file);
             publishChoice(owner,selected,animate);
             if(animate)DockWallpaperTransition.begin((MainActivity)owner,selected.file);
-            boolean vi="vi".equals(Locale.getDefault().getLanguage());Toast.makeText(owner,(vi?"Đã đổi hình nền: ":"Wallpaper: ")+selected.file.getName(),Toast.LENGTH_SHORT).show();});
-    }
-
-    public static void rotateWallpaperSilent(Activity activity){
-        if(activity==null)return;
-        if(activity instanceof MainActivity){com.gathin.tvhome.WallpaperPlayer p=((MainActivity)activity).wallpaperPlayer;if(p!=null&&p.transitioning)return;}
-        Context app=activity.getApplicationContext();
-        prepare(activity,()->{Collection col=getActiveCollection(app);if(col.files.size()<2)return null;
-            String current=app.getSharedPreferences(PREFS_ROTATION,0).getString("image","");
-            File next=com.gathin.tvhome.Shamsi.pick(col.files,current,"sequential",new java.util.Random());
-            return next==null?null:choice(app,next);
-        },(owner,selected)->{if(selected==null)return;
-            if(owner instanceof MainActivity && ((MainActivity)owner).wallpaperPlayer!=null && ((MainActivity)owner).wallpaperPlayer.transitioning)return;
-            boolean animate=owner instanceof MainActivity && !WallpaperMedia.isVideo(selected.file) && !LiveWallpaper.hasVideoVisual(owner)
-                && DockWallpaperTransition.canAnimate((MainActivity)owner,selected.file);
-            publishChoice(owner,selected,animate);
-            if(animate)DockWallpaperTransition.begin((MainActivity)owner,selected.file);});
-    }
-
-    /**
-     * Sets the active collection by ID.
-     */
-    public static void setActiveCollection(Context context, String collectionId, boolean autoRotate) {
-        if (context == null || collectionId == null) return;
-        for (Collection item : scanCollections(context)) if (collectionId.equals(item.id)) {
-            ArrayList<File> files = new ArrayList<>(item.files);
-            Collections.sort(files, Comparator.comparing(File::getAbsolutePath));
-            if (!files.isEmpty()) applyCollectionSnapshot(context, item, files,
-                computeSignature(autoRotate ? files : Collections.singletonList(files.get(0))), autoRotate);
-            return;
-        }
+            if(!silent){boolean vi="vi".equals(Locale.getDefault().getLanguage());Toast.makeText(owner,(vi?"Đã đổi hình nền: ":"Wallpaper: ")+selected.file.getName(),Toast.LENGTH_SHORT).show();}});
     }
 
     /** Metadata has already been prepared on a worker. This publication performs no scan. */
@@ -628,9 +609,13 @@ public final class WallpaperCollectionHelper {
             if (f.exists() && f.isFile()) {
                 Collection col = findCollectionForFile(context, f);
                 if (col != null) {
-                    if(!col.isDefault)addCustomFolder(context,col.folder.getAbsolutePath());
-                    context.getSharedPreferences(PREFS_COLLECTIONS, Context.MODE_PRIVATE)
-                           .edit().putString(KEY_ACTIVE_COLLECTION_ID, col.id).apply();
+                    if (!col.isDefault && col.folder != null && !isKnownCollection(col)) {
+                        addCustomFolder(context, col.folder.getAbsolutePath());
+                    }
+                    SharedPreferences colPrefs = context.getSharedPreferences(PREFS_COLLECTIONS, Context.MODE_PRIVATE);
+                    if (!java.util.Objects.equals(col.id, colPrefs.getString(KEY_ACTIVE_COLLECTION_ID, null))) {
+                        colPrefs.edit().putString(KEY_ACTIVE_COLLECTION_ID, col.id).apply();
+                    }
                 }
                 ArrayList<File> single = new ArrayList<>(1);
                 single.add(f);
@@ -745,46 +730,6 @@ public final class WallpaperCollectionHelper {
     }
 
     /**
-     * Handles wallpaper selection in WallpaperPopup.
-     */
-    public static void onWallpaperChosen(final WallpaperPopup popup, final Activity act, final WallpaperPopup.Entry entry) {
-        if (entry == null || act == null) return;
-        if (entry.kind == 0) {
-            ControlPanelHelper.startWallpaperImport(popup, act);
-            return;
-        }
-
-        syncWallpaperChoice(act, entry);
-
-        SharedPreferences sp = act.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE);
-        long rev = sp.getLong("settings_revision", 0L) + 1L;
-        sp.edit().putLong("settings_revision", rev).apply();
-
-        if (act instanceof MainActivity) {
-            MainActivity main = (MainActivity) act;
-            main.settingsRevision = rev;
-            if (main.wallpaperPlayer != null) {
-                main.wallpaperPlayer.active = true;
-                main.wallpaperPlayer.update();
-            }
-        }
-
-        if (popup != null) {
-            try {
-                popup.closeFromHelper(null);
-            } catch (Throwable ignored) {}
-        }
-
-        ControlPanelHelper.ensureClockPillVisible(act);
-
-        String name = entry.file != null ? entry.file.getName() : "";
-        int dot = name.lastIndexOf('.');
-        if (dot > 0) name = name.substring(0, dot);
-        boolean vi = "vi".equals(Locale.getDefault().getLanguage());
-        Toast.makeText(act, vi ? ("Đã áp dụng hình nền: " + name) : ("Wallpaper applied: " + name), Toast.LENGTH_SHORT).show();
-    }
-
-    /**
      * Attaches the Collection button to the bottom action bar of WallpaperPopup.
      */
     public static void attachCollectionButton(final Object popupObj, final LinearLayout buttonBar) {
@@ -817,12 +762,5 @@ public final class WallpaperCollectionHelper {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(size, size);
         lp.setMarginStart(margin);
         buttonBar.addView(btn, lp);
-    }
-
-    /**
-     * Displays a liquid glass collection picker dialog optimized for TV remote D-pad navigation.
-     */
-    public static void showCollectionDialog(final Activity act, final Object popupObj) {
-        CollectionDialog.show(act, popupObj, act == null ? null : act.getCurrentFocus());
     }
 }

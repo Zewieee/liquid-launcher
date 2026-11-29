@@ -82,11 +82,13 @@ final class LyricOffsetStore {
         ensureLoaded(context);
         String k = LyricChoiceStore.songKey(title, artist, durationMs);
         if (k.isEmpty()) return clean;
-        clearNearLocked(k);
+        boolean removed = clearNearLocked(k);
         if (clean != 0L) {
             MAP.put(k, clean);
+            persistLocked(context);
+        } else if (removed) {
+            persistLocked(context);
         }
-        persistLocked(context);
         return clean;
     }
 
@@ -94,8 +96,7 @@ final class LyricOffsetStore {
         MAP.clear();
         loaded = true;
         if (context != null) {
-            context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().remove(KEY_ITEMS).commit();
+            prefs(context).edit().remove(KEY_ITEMS).commit();
         }
     }
 
@@ -105,23 +106,29 @@ final class LyricOffsetStore {
         if (context != null) ensureLoaded(context);
     }
 
-    private static void clearNearLocked(String key) {
-        MAP.remove(key);
+    private static SharedPreferences prefs(Context context) {
+        Context app = context.getApplicationContext();
+        return (app != null ? app : context).getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static boolean clearNearLocked(String key) {
+        boolean removed = MAP.remove(key) != null;
         int lastTab = key.lastIndexOf('\t');
-        if (lastTab <= 0) return;
+        if (lastTab <= 0) return removed;
         String prefix = key.substring(0, lastTab + 1);
         try {
             long center = Long.parseLong(key.substring(lastTab + 1));
-            MAP.remove(prefix + (center - 1L));
-            MAP.remove(prefix + (center + 1L));
+            if (MAP.remove(prefix + (center - 1L)) != null) removed = true;
+            if (MAP.remove(prefix + (center + 1L)) != null) removed = true;
         } catch (NumberFormatException ignored) {}
+        return removed;
     }
 
     private static void ensureLoaded(Context context) {
         if (loaded) return;
         loaded = true;
         try {
-            SharedPreferences sp = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            SharedPreferences sp = prefs(context);
             String raw = sp.getString(KEY_ITEMS, "");
             if (raw == null || raw.isEmpty()) return;
             JSONArray arr = new JSONArray(raw);
@@ -129,7 +136,7 @@ final class LyricOffsetStore {
             for (int i = 0; i < limit; i++) {
                 JSONObject item = arr.optJSONObject(i);
                 if (item == null) continue;
-                String k = item.optString("k", "");
+                String k = item.isNull("k") ? "" : item.optString("k", "");
                 long v = clamp(item.optLong("v", 0L));
                 if (!k.isEmpty() && k.length() <= 540 && v != 0L) {
                     MAP.put(k, v);
@@ -147,8 +154,7 @@ final class LyricOffsetStore {
                 if (e.getValue() == 0L) continue;
                 arr.put(new JSONObject().put("k", e.getKey()).put("v", e.getValue()));
             }
-            context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putString(KEY_ITEMS, arr.toString()).apply();
+            prefs(context).edit().putString(KEY_ITEMS, arr.toString()).apply();
         } catch (Exception ignored) {}
     }
 }

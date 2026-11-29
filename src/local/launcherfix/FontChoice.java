@@ -1,5 +1,6 @@
 package local.launcherfix;
 
+import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Typeface;
@@ -34,6 +35,7 @@ public final class FontChoice {
     private static long faceEpoch;
     private static WeakReference<LinearLayout> visibleOptions=new WeakReference<>(null);
     private static WeakReference<Dialog> visibleDialog=new WeakReference<>(null);
+    private static WeakReference<Activity> visibleOwner=new WeakReference<>(null);
 
     private static final class Face {
         Typeface original,lastApplied;
@@ -103,8 +105,8 @@ public final class FontChoice {
     }
     private static void choose(Context context,int index) {
         selectionEpoch++;
+        if(context!=null)context.getApplicationContext().getSharedPreferences(PREFS,0).edit().putString(KEY,KEYS[index]).apply();
         if(selected==index)return;
-        context.getApplicationContext().getSharedPreferences(PREFS,0).edit().putString(KEY,KEYS[index]).apply();
         selectFamily(index);
         refreshViews();
     }
@@ -126,8 +128,26 @@ public final class FontChoice {
         refreshOptions();
     }
     public static void onCustomFailure(boolean imported) {
-        if(!imported&&customFace==null&&selected==CUSTOM){selectFamily(0);refreshViews();}
+        onCustomFailure(null,imported);
+    }
+    public static void onCustomFailure(Context context,boolean imported) {
+        if(!imported&&customFace==null){
+            customLoadStarted=false;
+            if(selected==CUSTOM){
+                if(context!=null)context.getApplicationContext().getSharedPreferences(PREFS,0).edit().putString(KEY,KEYS[0]).apply();
+                selectFamily(0);refreshViews();
+            }
+        }
         refreshOptions();
+    }
+    public static boolean dismiss(Activity owner) {
+        Dialog dialog=visibleDialog.get();
+        if(dialog==null||(owner!=null&&visibleOwner.get()!=owner))return false;
+        visibleDialog=new WeakReference<>(null);
+        visibleOptions=new WeakReference<>(null);
+        visibleOwner=new WeakReference<>(null);
+        PopupOptimizer.dismissImmediate(dialog,false);
+        return true;
     }
     private static void refreshOptions() {
         LinearLayout options=visibleOptions.get();
@@ -208,13 +228,14 @@ public final class FontChoice {
         importButton.setOnClickListener(v->{PopupOptimizer.dismissImmediate(dialog,false);FontImport.launch(popup.activity);});
         LinearLayout.LayoutParams importLp=new LinearLayout.LayoutParams(width,Math.round(48*dp));
         importLp.topMargin=Math.round(6*dp);options.addView(importButton,importLp);
-        visibleOptions=new WeakReference<>(options);visibleDialog=new WeakReference<>(dialog);
+        visibleOptions=new WeakReference<>(options);visibleDialog=new WeakReference<>(dialog);visibleOwner=new WeakReference<>(popup.activity);
         refreshOptions();
+        apply(panel);
         Backdrop.wrap(popup.activity,dialog,panel,true,0);
         View content=dialog.findViewById(android.R.id.content);
         if(content!=null)content.setOnClickListener(v->{CrystalSoundEngine.playClose(context);PopupOptimizer.dismissAnimated(dialog,true);});
         dialog.setOnDismissListener(d->{
-            if(visibleDialog.get()==dialog){visibleDialog=new WeakReference<>(null);visibleOptions=new WeakReference<>(null);}
+            if(visibleDialog.get()==dialog){visibleDialog=new WeakReference<>(null);visibleOptions=new WeakReference<>(null);visibleOwner=new WeakReference<>(null);}
             if(anchor!=null&&anchor.isAttachedToWindow())anchor.requestFocus();
         });
         dialog.show();(rows[selected].isEnabled()?rows[selected]:rows[0]).requestFocus();

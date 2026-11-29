@@ -16,9 +16,23 @@ public final class SearchMatcher {
         return SPACE.matcher(MARKS.matcher(text).replaceAll("").replace('\u0111', 'd')).replaceAll(" ").trim();
     }
 
-    public static boolean matches(String normalizedName, String normalizedQuery) {
-        if (normalizedQuery.isEmpty()) return true;
-        for (String word : normalizedQuery.split(" ")) if (!normalizedName.contains(word)) return false;
+    public static String[] terms(String normalizedQuery) {
+        if (normalizedQuery == null || normalizedQuery.isEmpty()) return new String[0];
+        return normalizedQuery.split(" ");
+    }
+
+    public static boolean matchesTerms(String normalizedName, String[] queryTerms) {
+        if (queryTerms == null || queryTerms.length == 0) return true;
+        if (normalizedName == null) return false;
+        for (String word : queryTerms) {
+            if (!word.isEmpty() && !normalizedName.contains(word)) return false;
+        }
         return true;
+    }
+
+    public static boolean matches(String normalizedName, String normalizedQuery) {
+        if (normalizedQuery == null || normalizedQuery.isEmpty()) return true;
+        if (normalizedName == null) return false;
+        return matchesTerms(normalizedName, terms(normalizedQuery));
     }
 }

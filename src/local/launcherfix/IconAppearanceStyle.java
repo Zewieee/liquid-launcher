@@ -40,7 +40,7 @@ public final class IconAppearanceStyle {
     }
 
     public static void apply(Activity activity, LinearLayout panel) {
-        if (panel == null || "icon_appearance_panel".equals(panel.getTag())) return;
+        if (activity == null || panel == null || "icon_appearance_panel".equals(panel.getTag())) return;
         DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
         float d = metrics.density;
         panel.setTag("icon_appearance_panel");
@@ -69,8 +69,10 @@ public final class IconAppearanceStyle {
             if (subtitle instanceof TextView) {
                 ((TextView)subtitle).setTextSize(12);
                 ((TextView)subtitle).setTextColor(0xd2ffffff);
-                if(activity.getString(0x7f10000c).contentEquals(((TextView)subtitle).getText()))
-                    subtitle.setVisibility(View.GONE);
+                try {
+                    if(activity.getString(0x7f10000c).contentEquals(((TextView)subtitle).getText()))
+                        subtitle.setVisibility(View.GONE);
+                } catch (android.content.res.Resources.NotFoundException ignored) {}
             }
         }
         // Options already contain a preview followed by the complete native choice list.

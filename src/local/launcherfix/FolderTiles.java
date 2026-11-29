@@ -68,7 +68,7 @@ public final class FolderTiles {
             return order != 0 ? order : left.getKey().compareTo(right.getKey());
         });
         ArrayList<String> keys = new ArrayList<>();
-        int docked = 0;
+        int docked = priorDocked < 0 ? -1 : 0;
         for (Map.Entry<String,Integer> row : ranked) {
             if (!keys.contains(row.getKey())) keys.add(row.getKey());
             if (priorDocked >= 0 && row.getValue() < priorDocked) docked++;
@@ -80,7 +80,7 @@ public final class FolderTiles {
             if (keys.contains(folder.getKey())) continue;
             int at = folder.getValue() == null ? -1 : keys.indexOf(folder.getValue());
             if (at < 0) at = keys.size();
-            if (at < docked) docked++;
+            if (docked >= 0 && at < docked) docked++;
             keys.add(at, folder.getKey());
         }
         LinkedHashMap<String,Integer> ranks = new LinkedHashMap<>();
@@ -168,7 +168,9 @@ public final class FolderTiles {
         holder.label.setVisibility(View.VISIBLE);
         holder.label.setText(entry.label);
         HomeTileStyle.bind(holder, entry);
-        holder.card.setOnClickListener(view -> FolderUi.show(main, id));
+        holder.card.setOnClickListener(view -> {
+            if (!main.reordering) FolderUi.show(main, id);
+        });
         holder.card.setOnLongClickListener(view -> {
             if (!main.reordering) FolderUi.manage(main, id);
             return true;

@@ -13,7 +13,6 @@ import java.util.HashMap;
 
 /** Coordinates memory shedding when UI is hidden or under system memory pressure. */
 public final class MemoryTrimmer {
-    private static final String TAG = "TvHome.MemoryTrimmer";
     private static volatile Handler sMain;
     private static boolean trimmed;
     private static Object sWmgInstance;
@@ -48,12 +47,16 @@ public final class MemoryTrimmer {
         return null;
     }
 
-    public static void onResume(MainActivity activity) {
+    private static void cancelDeferredGpuPurge() {
         Handler mh = mainHandler();
         if (sDeferredGpuPurge != null && mh != null) {
             mh.removeCallbacks(sDeferredGpuPurge);
-            sDeferredGpuPurge = null;
         }
+        sDeferredGpuPurge = null;
+    }
+
+    public static void onResume(MainActivity activity) {
+        cancelDeferredGpuPurge();
     }
 
     public static void trim(MainActivity activity, int level) {
@@ -97,11 +100,15 @@ public final class MemoryTrimmer {
                 activity.heroArtCache.clear();
             }
             activity.heroArtKey = null;
-            flushGpuCaches(level >= 60 ? 80 : 40);
-            if (level < 60) {
+            if (level >= 60) {
+                cancelDeferredGpuPurge();
+                flushGpuCaches(80);
+            } else {
+                flushGpuCaches(40);
                 scheduleDeferredGpuPurge(activity);
             }
         } else if (activity.started && level >= 60) {
+            cancelDeferredGpuPurge();
             // Active Clean-RAM request while Home is visible: free unlocked scratch/textures without destroying active surface.
             flushGpuCaches(40);
         }
@@ -145,7 +152,7 @@ public final class MemoryTrimmer {
     @SuppressWarnings({"rawtypes", "unchecked"})
     public static void putHeroArt(HashMap cache, Object key, Object bitmap) {
         if (cache == null || key == null || bitmap == null) return;
-        if (cache.size() >= 10) {
+        if (!cache.containsKey(key) && cache.size() >= 10) {
             cache.clear();
         }
         cache.put(key, bitmap);
@@ -176,7 +183,6 @@ public final class MemoryTrimmer {
         if (glass == null) return;
         if (level >= 20 || level == 10 || level == 15) {
             glass.trimMemory(level);
-            FastPixelOps.trimMemory(level);
         }
     }
 

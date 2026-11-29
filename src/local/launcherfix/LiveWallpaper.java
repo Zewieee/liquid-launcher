@@ -33,12 +33,18 @@ public final class LiveWallpaper {
         if (!current.frameAvailable || current.previewAttempted || !current.output.isAvailable()) return null;
         int width = current.output.getWidth(), height = current.output.getHeight();
         if (width < 1 || height < 1) return null;
-        current.previewAttempted = true;
         float scale = Math.min(1f, Math.min(480f / width, 270f / height));
         try {
-            current.preview = current.output.getBitmap(Math.max(1, Math.round(width * scale)),
+            Bitmap captured = current.output.getBitmap(Math.max(1, Math.round(width * scale)),
                 Math.max(1, Math.round(height * scale)));
+            if (captured != null) {
+                current.preview = captured;
+                current.previewAttempted = true;
+            } else if (!current.output.isAvailable()) {
+                current.previewAttempted = true;
+            }
         } catch (RuntimeException | OutOfMemoryError error) {
+            current.previewAttempted = true;
             Log.w("TvHome.LiveWallpaper", "Could not capture wallpaper preview", error);
         }
         return current.preview;
@@ -153,9 +159,13 @@ public final class LiveWallpaper {
     }
 
     public static void cancelVideoPick(Activity owner) {
+        cancelVideoPick(owner, true);
+    }
+
+    public static void cancelVideoPick(Activity owner, boolean resumeIfActive) {
         MainActivity activity = owner(owner);
         pickingVideo = false;
-        if (activity == null || !activity.wallpaperPlayer.active) return;
+        if (!resumeIfActive || activity == null || !activity.started || !activity.wallpaperPlayer.active) return;
         onResume(activity);
         if (!LiveWallpaperPicker.isEnabled(activity)) activity.wallpaperPlayer.update();
     }
@@ -173,7 +183,7 @@ public final class LiveWallpaper {
         Host current = host;
         if (current == null || current.activity.wallpaperPlayer != player || !current.waitingImage
                 || pickingVideo || LiveWallpaperPicker.isEnabled(current.activity)) return false;
-        current.image(bitmap, generation, () -> {
+        current.image(bitmap, () -> {
             if (player.closed || generation != player.selectionGeneration
                     || !player.files.contains(file) || blocksImages(player)) return false;
             player.transitioning = true;
@@ -189,7 +199,7 @@ public final class LiveWallpaper {
         if (current == null || player == null || current.activity.wallpaperPlayer != player
                 || !current.waitingImage || blocksImages(player) || !player.files.isEmpty()) return;
         long generation = player.selectionGeneration;
-        current.image(blank(player.backgroundColor), generation, () -> {
+        current.image(blank(player.backgroundColor), () -> {
             if (player.closed || generation != player.selectionGeneration || blocksImages(player)) return false;
             player.transitioning = true;
             try {
@@ -255,7 +265,7 @@ public final class LiveWallpaper {
         final MainActivity activity;
         final TextureView output;
         final WallpaperRenderer renderer;
-        long token, generation;
+        long token;
         boolean video, pendingVideo, waitingImage, closed, failed, frameAvailable, previewAttempted, animate;
         Bitmap preview;
         Commit commit;
@@ -275,10 +285,9 @@ public final class LiveWallpaper {
             renderer.image(initial(activity), 0, false, PaperTransition.chosen(activity));
         }
 
-        void image(Bitmap target, long generation, Commit publish) {
+        void image(Bitmap target, Commit publish) {
             output.setOpaque(false);
             token = ++sequence;
-            this.generation = generation;
             commit = publish;
             pendingVideo = false;
             waitingImage = true;

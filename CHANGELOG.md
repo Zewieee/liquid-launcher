@@ -2,6 +2,25 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.149] - 2026-11-29
+
+### Codebase-Wide Audit, Concurrency/Resource Hardening & Dead-Code Cleanup
+- **Native JNI & Wallpaper Pipeline Hardening (`pixels_jni.c`, `pixels.rs`, `video.rs`, `FastPixelOps`, `WallpaperRenderer`, `WallpaperVideo`, `WallpaperThumbLoader`, `AvantGardePickers`):**
+  - Added `pthread_mutex_t s_scratch_lock` guarding `s_icon_out`/`s_lens_out` across `lp_icon`, `lp_lens`, and `lp_trim` against concurrent `MemoryTrimmer` frees; cleared pending JNI exceptions on all error returns; drained stale `glGetError()` before frame-1 GL draw in `video.rs`; widened `RustVideo.draw` catch to `Throwable`.
+  - Removed the dead `specular[]` JNI buffer path and transparent-pixel overwrite; plugged EGL/Surface/`MediaPlayer` error leaks and added a 350ms/6-frame presentation safety cap; snapshotted file timestamps in `pruneDiskCache()` before sorting; sub-stepped `AvantGardePickers` fade springs and added API < 30 `MediaStore` sort compatibility.
+- **Media Discovery, Bridge & Player Polish (`SpotifyMetadata`, `SystemMediaSessions`, `Media3SessionClient`, `GenericMediaBrowser`, `SpotifyMediaBridge`, `MiniPlayer`, `MusicBackdropView`, `HeroArtLoader`):**
+  - Prevented live `GenericMediaBrowser` tracks from being suppressed while `MochyMediaBrowser` connects; broke the manual-source disconnect deadlock; started `system` before falling back in `DirectHub.hold()`.
+  - Made `SystemMediaSessions.started` `volatile`, matched short component names in `containsComponent()`, extracted `spotifyId` in `MochyMediaBrowser.snapshot()`, added `BIND_WAIVE_PRIORITY` + idle slot eviction, and ordered `IContentProvider.call` reflection newest-API-first (`Android 12+ -> 11 -> 10 -> 8-9`).
+  - Fixed rapid-skip `MusicBackdropView` `previousComposed` recycle race, `HeroArtLoader` recycled-bitmap end-actions, `MiniPlayer` child-dialog focus handoffs, and `SpotifyAccess` background disconnect/cookie wipe.
+- **Lyrics, Romaji & Karaoke Fixes (`LiveLyrics`, `ExtraLyricSources`, `LyricSources`, `LyricCandidates`, `ProviderLyrics`, `TimedLyrics`, `EnhancedLrc`, `Lyrics`, `LyricMatch`, `JapaneseRomaji`, `AppLiveLyrics`, `RubyLyricsView`, `LyricsAccess`):**
+  - Protected `CACHE` from cancelled manual romaji / `sPrefetcher` clobbering, unified `runAdaptiveRace` onto monotonic `elapsedRealtime()` with HTTP cleanup on early exit, and capped `Retry-After` delays at 5 minutes.
+  - Eliminated Android `JSONObject.optString` `"null"` coercion via `jsonText()`, switched `ExtraLyricSources` to `android.util.Base64`, fixed `stripKugouNoise`, accepted unquoted YAML `version: 1.0` & null optional fields in `TimedLyrics`, stripped BOM/`[offset:]`, enabled pure-Kanji bilingual dedup & non-greedy `CV` stripping, and restricted `っ` gemination to ASCII consonants.
+- **Control Center, Sound, Home/Folders & Cleanup (`CrystalSoundEngine`, `ControlPanelHelper`, `AdjustmentMode`, `PopupOptimizer`, `SettingsIconPanel`, `TileLoader`, `FontImport`/`FontChoice`, `ImageCache`, `FolderTiles`/`FolderUi`/`Catalog`):**
+  - Eliminated Dock/Settings/AdjustmentMode D-pad focus traps, moved SFX synthesis/unloading onto `SFX_WORKER` with `sPreloadGen` cancellation, added `stopAmbient` lifecycle cleanup, fixed `sCachedPanels`/`shot`/`SHOT_LOCK`/telemetry races and `"%"` label corruption.
+  - Fixed `TileLoader` `lastFocusedKey` bounds check and stranded pending loads, `FontImport.picking` stickiness, `ImageCache.invalidate`, and `FolderTiles` `priorDocked=-1` preservation.
+  - Removed dead `DepthMotionMath.java`, 3 unused host stubs, 17 orphan validation scripts, `TrailingChevronBadgeDrawable`, dead `CrystalSoundEngine`/`WallpaperCollectionHelper` helpers, and redundant `WRITE_EXTERNAL_STORAGE`.
+- **Verification:** Added `Fix149AuditCheck` (`42` cases); **31/31** default ART suites (**6,951** assertions) passing.
+
 ## [3.3-fix.148] - 2026-11-29
 
 ### Multi-Tier Media Discovery & AndroidX Media3 Support

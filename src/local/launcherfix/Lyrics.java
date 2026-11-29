@@ -10,6 +10,8 @@ import java.util.regex.Pattern;
 /** Immutable line-timed lyrics. No UI or network work is needed to follow a playback clock. */
 final class Lyrics {
     private static final Pattern STAMP = Pattern.compile("\\[(\\d{1,3}):([0-5]\\d)(?:\\.(\\d{1,3}))?\\]");
+    private static final Pattern OFFSET_TAG = Pattern.compile("(?im)^\\s*\\[offset:\\s*([+-]?\\d{1,6})\\s*\\]\\s*$");
+    private static final Pattern MULTI_WS = Pattern.compile("\\s+");
     private final long[] times;
     private final String[] lines;
     private final String[] romaji;
@@ -97,10 +99,17 @@ final class Lyrics {
         Word[][] source=reading ? romajiWords : words;
         if (source == null || index < 0 || index >= source.length || source[index] == null || source[index].length == 0 || position < 0)
             return Double.NaN;
-        String text=reading ? romajiAt(index) : at(index); double covered=0;
+        String text=reading ? romajiAt(index) : at(index);
+        int textLen=text.length();
+        double covered=0;
+        int lastChar=0, lastCp=0;
         for (Word word:source[index]) {
             if (position < word.start) break;
-            int from=text.codePointCount(0,word.from), to=text.codePointCount(0,word.to);
+            int wf=Math.max(0,Math.min(textLen,word.from));
+            int wt=Math.max(wf,Math.min(textLen,word.to));
+            int from=wf>=lastChar ? lastCp+text.codePointCount(lastChar,wf) : text.codePointCount(0,wf);
+            int to=from+text.codePointCount(wf,wt);
+            lastChar=wt; lastCp=to;
             double progress=word.end <= word.start || position >= word.end ? 1 : (position-word.start)/(double)(word.end-word.start);
             covered=Math.max(covered,from+(to-from)*progress);
         }
@@ -109,21 +118,32 @@ final class Lyrics {
     String romajiAt(int index) { return romaji != null && index >= 0 && index < romaji.length ? romaji[index] : ""; }
     static Lyrics parse(String lrc) {
         if (lrc == null) lrc = "";
+        if (lrc.startsWith("\uFEFF")) lrc = lrc.substring(1);
         if (lrc.length() > 65536) throw new IllegalArgumentException("Lyrics too large");
+        long offsetMs = 0L;
+        Matcher offsetMatcher = OFFSET_TAG.matcher(lrc);
+        if (offsetMatcher.find()) {
+            try {
+                long parsed = Long.parseLong(offsetMatcher.group(1));
+                offsetMs = Math.max(-30000L, Math.min(30000L, parsed));
+            } catch (NumberFormatException ignored) {}
+        }
         TreeMap<Long, String> sorted = new TreeMap<>();
         int count = 0;
         for (String raw : lrc.split("\\r?\\n")) {
-            Matcher matcher = STAMP.matcher(raw.trim());
+            String trimmedLine = raw.trim();
+            Matcher matcher = STAMP.matcher(trimmedLine);
             ArrayList<Long> stamps = new ArrayList<>();
             int end = 0;
             while (matcher.find() && matcher.start() == end) {
                 String fraction = matcher.group(3);
                 long ms = fraction == null ? 0 : Long.parseLong((fraction + "00").substring(0, 3));
-                stamps.add((Long.parseLong(matcher.group(1))*60 + Long.parseLong(matcher.group(2)))*1000 + ms);
+                long rawMs = (Long.parseLong(matcher.group(1))*60 + Long.parseLong(matcher.group(2)))*1000 + ms;
+                stamps.add(Math.max(0L, rawMs - offsetMs));
                 end = matcher.end();
                 if (++count > 2048) throw new IllegalArgumentException("Too many lyric timestamps");
             }
-            String value = raw.trim().substring(end).trim();
+            String value = trimmedLine.substring(end).trim();
             if (value.length() > 512) value = value.substring(0, 512);
             for (Long stamp : stamps) {
                 String previous = sorted.get(stamp);
@@ -140,6 +160,7 @@ final class Lyrics {
     }
     static Lyrics plain(String text) {
         if (text==null) text="";
+        if (text.startsWith("\uFEFF")) text=text.substring(1);
         if (text.length()>65536) throw new IllegalArgumentException("Lyrics too large");
         String trimmed=text.trim(); ArrayList<String> lines=new ArrayList<>();
         if (!trimmed.isEmpty()) for (String line:trimmed.split("\\r?\\n",-1)) {
@@ -149,7 +170,7 @@ final class Lyrics {
         Lyrics result=new Lyrics(new long[0],lines.toArray(new String[0])); result.synced=false; return result;
     }
     int size() { return lines.length; }
-    long startAt(int index) { return synced ? times[index] : -1; }
+    long startAt(int index) { return synced && index >= 0 && index < times.length ? times[index] : -1L; }
     long lastTimestamp() {
         if (!synced || times.length == 0) return -1L;
         long last = times[times.length - 1];
@@ -172,8 +193,8 @@ final class Lyrics {
         }
         return result;
     }
-    static boolean sameTrack(String left, String right) { return normalized(left).equals(normalized(right)); }
+    static boolean sameTrack(String left, String right) { return left != null && right != null && normalized(left).equals(normalized(right)); }
     private static String normalized(String text) {
-        return Normalizer.normalize(text, Normalizer.Form.NFKC).trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        return MULTI_WS.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC).trim()).replaceAll(" ").toLowerCase(Locale.ROOT);
     }
 }

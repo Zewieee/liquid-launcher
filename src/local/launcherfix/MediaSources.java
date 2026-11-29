@@ -52,18 +52,31 @@ public final class MediaSources {
     public static String extractLiveLyric(String subtitle) {
         if (subtitle == null || subtitle.isEmpty()) return "";
         String trimmed = subtitle.trim();
-        String body;
-        if (trimmed.startsWith("\u266A") || trimmed.startsWith("\u266B")) {
-            body = trimmed.substring(1);
-        } else if (trimmed.startsWith("\uD83C\uDFB5")) {
-            body = trimmed.substring(2);
-        } else {
-            return "";
-        }
+        String body = stripLeadingNote(trimmed);
+        if (body == null) return "";
         body = body.trim();
-        while (body.startsWith("\u266A") || body.startsWith("\u266B")) body = body.substring(1).trim();
-        while (body.endsWith("\u266A") || body.endsWith("\u266B")) body = body.substring(0, body.length() - 1).trim();
+        String next;
+        while ((next = stripLeadingNote(body)) != null) body = next.trim();
+        while ((next = stripTrailingNote(body)) != null) body = next.trim();
         return sanitizeLiveLyric(body);
+    }
+    private static String stripLeadingNote(String value) {
+        if (value.startsWith("\u266A") || value.startsWith("\u266B") || value.startsWith("\u266C")) {
+            return value.substring(1);
+        }
+        if (value.startsWith("\uD83C\uDFB5") || value.startsWith("\uD83C\uDFB6")) {
+            return value.substring(2);
+        }
+        return null;
+    }
+    private static String stripTrailingNote(String value) {
+        if (value.endsWith("\u266A") || value.endsWith("\u266B") || value.endsWith("\u266C")) {
+            return value.substring(0, value.length() - 1);
+        }
+        if (value.endsWith("\uD83C\uDFB5") || value.endsWith("\uD83C\uDFB6")) {
+            return value.substring(0, value.length() - 2);
+        }
+        return null;
     }
     public static String sanitizeLiveLyric(String value) {
         if (value == null || value.isEmpty()) return "";

@@ -49,7 +49,9 @@ final class WallpaperGallery {
         final File file;
         Entry(Uri uri, String name, String folderKey, String folderLabel, boolean video,
               long size, long modified, File file) {
-            this.uri=uri; this.name=name; this.folderKey=folderKey; this.folderLabel=folderLabel;
+            this.uri=uri; this.name=name == null ? "" : name;
+            this.folderKey=folderKey == null ? "" : folderKey;
+            this.folderLabel=folderLabel == null ? "" : folderLabel;
             this.video=video; this.size=size; this.modified=modified; this.file=file;
         }
     }
@@ -105,18 +107,25 @@ final class WallpaperGallery {
         return newest(new ArrayList<>(entries.values()));
     }
 
+    private static Cursor openMediaCursor(Context context, Uri collection, String[] projection) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            Bundle args = new Bundle();
+            args.putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, new String[]{"date_modified", "_id"});
+            args.putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING);
+            args.putInt(ContentResolver.QUERY_ARG_LIMIT, MAX_ITEMS);
+            args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "is_pending=0 AND is_trashed=0");
+            return context.getContentResolver().query(collection, projection, args, null);
+        }
+        String selection = Build.VERSION.SDK_INT >= 29 ? "is_pending=0" : null;
+        return context.getContentResolver().query(
+            collection, projection, selection, null, "date_modified DESC, _id DESC");
+    }
+
     private static void query(Context context, boolean video, LinkedHashMap<String, Entry> entries) throws IOException {
         checkCancelled();
         Uri collection = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
         String[] projection = {"_id", "_display_name", "mime_type", "_size", "date_modified", "bucket_id", "bucket_display_name", "_data"};
-        Bundle args = new Bundle();
-        args.putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, new String[]{"date_modified", "_id"});
-        args.putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING);
-        args.putInt(ContentResolver.QUERY_ARG_LIMIT, MAX_ITEMS);
-        String selection = Build.VERSION.SDK_INT >= 29 ? "is_pending=0" : "";
-        if (Build.VERSION.SDK_INT >= 30) selection += " AND is_trashed=0";
-        if (!selection.isEmpty()) args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
-        try (Cursor cursor = context.getContentResolver().query(collection, projection, args, null)) {
+        try (Cursor cursor = openMediaCursor(context, collection, projection)) {
             if (cursor == null) return;
             int examined = 0;
             while (examined++ < MAX_ITEMS && cursor.moveToNext()) {
@@ -126,10 +135,16 @@ final class WallpaperGallery {
                 if (!accepts(name, mime, size) || video != isVideo(name, mime)) continue;
                 String path = cursor.getString(7);
                 File candidate = path == null || path.isEmpty() ? null : new File(path);
-                String key = candidate == null ? collection.toString()+"/"+cursor.getLong(0) : candidate.getCanonicalPath();
-                String folder = candidate == null ? "bucket:"+cursor.getString(5) : candidate.getCanonicalFile().getParent();
+                File canonical = candidate == null ? null : candidate.getCanonicalFile();
+                File parent = canonical == null ? null : canonical.getParentFile();
+                String key = canonical == null ? collection.toString()+"/"+cursor.getLong(0) : canonical.getPath();
+                String bucket = cursor.getString(5);
+                String folder = parent != null ? parent.getPath() : "bucket:" + (bucket == null ? "" : bucket);
                 String label = cursor.getString(6);
-                if (label == null || label.isEmpty()) label = candidate == null ? "Media" : candidate.getParentFile().getName();
+                if (label == null || label.isEmpty()) {
+                    String parentName = parent == null ? null : parent.getName();
+                    label = (parentName == null || parentName.isEmpty()) ? "Media" : parentName;
+                }
                 File local = Build.VERSION.SDK_INT <= 29 && candidate != null && candidate.canRead() ? candidate : null;
                 entries.put(key, new Entry(ContentUris.withAppendedId(collection, cursor.getLong(0)), bounded(name),
                     folder, bounded(label), video, size, Math.max(0, cursor.getLong(4))*1000L, local));
@@ -168,8 +183,11 @@ final class WallpaperGallery {
                 String key = file.getCanonicalPath();
                 if (entries.containsKey(key)) continue;
                 File real = file.getCanonicalFile();
-                entries.put(key, new Entry(Uri.fromFile(real), bounded(real.getName()), real.getParent(),
-                    bounded(real.getParentFile().getName()), isVideo(real.getName(), ""), real.length(), real.lastModified(), real));
+                File realParent = real.getParentFile();
+                String parentPath = realParent == null ? "" : realParent.getPath();
+                String parentLabel = (realParent == null || realParent.getName().isEmpty()) ? "Media" : realParent.getName();
+                entries.put(key, new Entry(Uri.fromFile(real), bounded(real.getName()), parentPath,
+                    bounded(parentLabel), isVideo(real.getName(), ""), real.length(), real.lastModified(), real));
             }
         } catch (SecurityException | java.nio.file.AccessDeniedException denied) {
             // USB removal and permission denial must not hide already discovered media.
@@ -257,7 +275,7 @@ final class WallpaperGallery {
         } finally { try { retriever.release(); } catch (Exception ignored) { } }
     }
 
-    private static String bounded(String text) { return text.substring(0,Math.min(256,text.length())); }
+    private static String bounded(String text) { return text == null ? "" : text.substring(0,Math.min(256,text.length())); }
     private static void checkCancelled() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Gallery closed");
     }

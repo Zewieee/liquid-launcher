@@ -9,6 +9,8 @@ final class EnhancedLrc {
     private static final Pattern WORD=Pattern.compile("<(\\d{1,3}:[0-5]\\d(?:\\.\\d{1,3})?)>");
     private static final Pattern OFFSET=Pattern.compile("\\[offset:([^\\]]+)\\]",Pattern.CASE_INSENSITIVE);
     static Lyrics parse(String value,long duration) {
+        if (value == null) return Lyrics.timed(new long[0], new String[0], new Lyrics.Word[0][]);
+        if (value.startsWith("\uFEFF")) value = value.substring(1);
         if (value.length()>65536) throw new IllegalArgumentException("LRC size");
         Matcher offset=OFFSET.matcher(value);
         while(offset.find()) if(!offset.group(1).trim().equals("0")) throw new IllegalArgumentException("Unsupported LRC offset");

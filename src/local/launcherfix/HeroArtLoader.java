@@ -8,9 +8,10 @@ import android.os.Handler;
 import android.os.Looper;
 import com.gathin.tvhome.AppAdapter;
 import com.gathin.tvhome.MainActivity;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -18,17 +19,21 @@ import java.util.concurrent.atomic.AtomicInteger;
  * and 6-pass box blur) completely off the UI thread to eliminate 50ms jank spikes.
  */
 public final class HeroArtLoader {
-    private static final String TAG = "TvHome.HeroArtLoader";
-
-    private static final ExecutorService sExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
-        @Override
-        public Thread newThread(Runnable r) {
-            Thread t = new Thread(r, "hero-art-blur");
-            t.setDaemon(true);
-            t.setPriority(Thread.NORM_PRIORITY - 1);
-            return t;
-        }
-    });
+    private static final ThreadPoolExecutor sExecutor = createExecutor();
+    private static ThreadPoolExecutor createExecutor() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(), new ThreadFactory() {
+                @Override
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "hero-art-blur");
+                    t.setDaemon(true);
+                    t.setPriority(Thread.NORM_PRIORITY - 1);
+                    return t;
+                }
+            });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
 
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
     private static final AtomicInteger sSequence = new AtomicInteger(0);
@@ -43,6 +48,7 @@ public final class HeroArtLoader {
         if (activity == null || key == null || activity.heroArt == null) return;
 
         activity.heroArt.animate().cancel();
+        final int seq = sSequence.incrementAndGet();
 
         // 1. If key is already currently displayed, just ensure it's faded in
         if (key.equals(activity.heroArtKey)) {
@@ -66,7 +72,8 @@ public final class HeroArtLoader {
                     .withEndAction(new Runnable() {
                         @Override
                         public void run() {
-                            if (key.equals(activity.heroArtKey)) {
+                            if (!finalCached.isRecycled() && !activity.isFinishing() && !activity.isDestroyed()
+                                    && activity.heroArt != null && key.equals(activity.heroArtKey)) {
                                 activity.heroArt.setImageBitmap(finalCached);
                                 activity.fadeHeroArt(600);
                             }
@@ -92,6 +99,8 @@ public final class HeroArtLoader {
 
         if (rawDrawable == null) {
             activity.heroArtKey = key;
+            activity.heroArt.setImageDrawable(null);
+            activity.heroArt.setAlpha(0f);
             return;
         }
 
@@ -117,6 +126,8 @@ public final class HeroArtLoader {
 
         if (base == null) {
             activity.heroArtKey = key;
+            activity.heroArt.setImageDrawable(null);
+            activity.heroArt.setAlpha(0f);
             return;
         }
 
@@ -125,7 +136,6 @@ public final class HeroArtLoader {
             activity.heroArt.animate().alpha(0f).setDuration(140).start();
         }
 
-        final int seq = sSequence.incrementAndGet();
         final Bitmap baseBmp = base;
 
         // 5. Offload downscale, saturation boost, and 6 box blurs to background thread
@@ -133,27 +143,34 @@ public final class HeroArtLoader {
             @Override
             public void run() {
                 if (seq != sSequence.get()) {
-                    baseBmp.recycle();
+                    if (!baseBmp.isRecycled()) baseBmp.recycle();
                     return;
                 }
 
+                Bitmap scaled1 = null;
+                Bitmap scaled2 = null;
                 Bitmap finalBmp = null;
+                boolean baseDone = false;
                 try {
                     // Downscale 192x108 -> 96x54
-                    Bitmap scaled1 = Bitmap.createScaledBitmap(baseBmp, 96, 54, true);
-                    baseBmp.recycle();
+                    scaled1 = Bitmap.createScaledBitmap(baseBmp, 96, 54, true);
+                    if (scaled1 != baseBmp) {
+                        baseBmp.recycle();
+                    }
+                    baseDone = true;
 
                     if (seq != sSequence.get()) {
-                        scaled1.recycle();
                         return;
                     }
 
                     // Downscale 96x54 -> 48x27
-                    Bitmap scaled2 = Bitmap.createScaledBitmap(scaled1, 48, 27, true);
-                    scaled1.recycle();
+                    scaled2 = Bitmap.createScaledBitmap(scaled1, 48, 27, true);
+                    if (scaled2 != scaled1) {
+                        scaled1.recycle();
+                    }
+                    scaled1 = null;
 
                     if (seq != sSequence.get()) {
-                        scaled2.recycle();
                         return;
                     }
 
@@ -161,6 +178,7 @@ public final class HeroArtLoader {
                     int[] dst = sBlurBufB;
                     scaled2.getPixels(src, 0, 48, 0, 0, 48, 27);
                     scaled2.recycle();
+                    scaled2 = null;
 
                     // Saturation boost loop (1296 pixels)
                     for (int i = 0; i < 1296; i++) {
@@ -194,10 +212,14 @@ public final class HeroArtLoader {
                     finalBmp = Bitmap.createBitmap(48, 27, Bitmap.Config.ARGB_8888);
                     finalBmp.setPixels(src, 0, 48, 0, 0, 48, 27);
                 } catch (Throwable t) {
-                    if (finalBmp != null) {
+                    if (finalBmp != null && !finalBmp.isRecycled()) {
                         finalBmp.recycle();
-                        finalBmp = null;
                     }
+                    finalBmp = null;
+                } finally {
+                    if (!baseDone && !baseBmp.isRecycled()) baseBmp.recycle();
+                    if (scaled1 != null && !scaled1.isRecycled()) scaled1.recycle();
+                    if (scaled2 != null && !scaled2.isRecycled()) scaled2.recycle();
                 }
 
                 if (finalBmp == null) return;
@@ -208,7 +230,7 @@ public final class HeroArtLoader {
                     @Override
                     public void run() {
                         if (activity.isFinishing() || activity.isDestroyed()) {
-                            resultBmp.recycle();
+                            if (!resultBmp.isRecycled()) resultBmp.recycle();
                             return;
                         }
 
@@ -216,7 +238,7 @@ public final class HeroArtLoader {
                         MemoryTrimmer.putHeroArt(activity.heroArtCache, key, resultBmp);
 
                         // Only apply if user is still focused on this tile
-                        if (key.equals(MainActivity.lastFocusedKey)) {
+                        if (activity.heroArt != null && !resultBmp.isRecycled() && key.equals(MainActivity.lastFocusedKey)) {
                             activity.heroArtKey = key;
                             activity.heroArt.setImageBitmap(resultBmp);
                             activity.fadeHeroArt(600);

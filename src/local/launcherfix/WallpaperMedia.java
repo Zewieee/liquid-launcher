@@ -43,14 +43,20 @@ public final class WallpaperMedia {
 
     /** The legacy settings activity applies this choice when Home resumes. */
     public static void publishImported(Context context, File file) {
+        if (context == null || file == null) return;
         WallpaperCollectionHelper.invalidateCache();
+        if (isVideo(file)) LiveWallpaperPicker.selectVideo(context, file);
+        else LiveWallpaperPicker.selectImage(context);
         context.getSharedPreferences("wallpaper_collections", 0).edit()
             .putString("active_collection_id", "default").apply();
         context.getSharedPreferences("wallpaper_rotation", 0).edit()
             .putString("collection", WallpaperCollectionHelper.computeSignature(java.util.Collections.singletonList(file)))
             .putString("image", file.getName()).putLong("changed", System.currentTimeMillis()).apply();
-        context.getSharedPreferences("launcher_settings", 0).edit()
-            .putString("wallpaper_choice", file.getAbsolutePath()).apply();
+        android.content.SharedPreferences settings = context.getSharedPreferences("launcher_settings", 0);
+        long revision = settings.getLong("settings_revision", 0) + 1;
+        settings.edit()
+            .putString("wallpaper_choice", file.getAbsolutePath())
+            .putLong("settings_revision", revision).apply();
     }
 
     public static File copy(Context context, Uri uri) throws IOException {
@@ -141,10 +147,13 @@ public final class WallpaperMedia {
             String video = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO);
             int width = Integer.parseInt(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
             int height = Integer.parseInt(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
-            if (!"video/mp4".equals(mime) || !"yes".equals(video) || width < 1 || height < 1)
+            if (mime == null || !mime.toLowerCase(Locale.ROOT).startsWith("video/")
+                    || !"yes".equals(video) || width < 1 || height < 1)
                 throw new IOException("Not an MP4 video");
             return ".mp4";
-        } finally { metadata.release(); }
+        } finally {
+            try { metadata.release(); } catch (Exception ignored) {}
+        }
     }
 
     private static String displayName(Context context, Uri uri) {

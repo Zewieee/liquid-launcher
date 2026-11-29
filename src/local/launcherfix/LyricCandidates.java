@@ -40,10 +40,12 @@ final class LyricCandidates implements AutoCloseable {
     private final String title, artist;
     private final long duration;
     private volatile boolean closed;
-    private long generation;
+    private volatile long generation;
 
     LyricCandidates(String title, String artist, long duration) {
-        this.title = title; this.artist = artist; this.duration = duration;
+        this.title = title == null ? "" : title;
+        this.artist = artist == null ? "" : artist;
+        this.duration = duration;
     }
 
     void search(java.util.function.BiConsumer<List<Candidate>, Boolean> done) {
@@ -57,17 +59,24 @@ final class LyricCandidates implements AutoCloseable {
             String cleanArtist = LyricMatch.primaryArtist(artist);
 
             // 1. LRCLIB (exact artist, then broad title if still sparse)
-            for (int broad = 0; broad < 2 && !closed && found.size() < 8; broad++) try {
+            for (int broad = 0; broad < 2 && !closed && token == generation && found.size() < 8; broad++) try {
                 if (broad > 0) Thread.sleep(160L);
-                JSONObject response = reader.searchRecords(searchUrl(title, artist, broad != 0, true), Math.min(deadline, SystemClock.elapsedRealtime() + 3000L));
-                if (response == null) response = reader.searchRecords(searchUrl(title, artist, broad != 0, false), Math.min(deadline, SystemClock.elapsedRealtime() + 3000L));
+                if (closed || token != generation) break;
+                JSONObject response = null;
+                try {
+                    response = reader.searchRecords(searchUrl(title, artist, broad != 0, true), Math.min(deadline, SystemClock.elapsedRealtime() + 3000L));
+                } catch (java.io.InterruptedIOException cancelled) { throw cancelled; }
+                catch (Exception v2Unavailable) { anyError = true; }
+                if (response == null && !closed && token == generation && SystemClock.elapsedRealtime() < deadline - 400L) {
+                    response = reader.searchRecords(searchUrl(title, artist, broad != 0, false), Math.min(deadline, SystemClock.elapsedRealtime() + 3000L));
+                }
                 if (response != null) anySuccess = true;
                 for (Candidate item : parse(response, title, artist, duration)) found.putIfAbsent(item.key(), item);
             } catch (InterruptedException | java.io.InterruptedIOException cancelled) { anyError = true; break; }
             catch (Exception unavailable) { anyError = true; }
 
             // 2. LrcRed (Apple TTML word-timed catalogue)
-            if (!closed && SystemClock.elapsedRealtime() < deadline - 800L) try {
+            if (!closed && token == generation && SystemClock.elapsedRealtime() < deadline - 800L) try {
                 JSONObject red = reader.searchRecords(ExtraLyricSources.lrcRedSearchUrl(cleanTitle, cleanArtist), Math.min(deadline, SystemClock.elapsedRealtime() + 2600L));
                 if (red != null) {
                     anySuccess = true;
@@ -77,7 +86,7 @@ final class LyricCandidates implements AutoCloseable {
             catch (Exception unavailable) { anyError = true; }
 
             // 3. KuGou Direct (strong CJK / J-pop / doujin coverage)
-            if (!closed && SystemClock.elapsedRealtime() < deadline - 800L) try {
+            if (!closed && token == generation && SystemClock.elapsedRealtime() < deadline - 800L) try {
                 JSONObject kg = reader.searchRecords(ExtraLyricSources.kugouSearchUrl(cleanTitle, cleanArtist, duration), Math.min(deadline, SystemClock.elapsedRealtime() + 2600L));
                 if (kg != null) {
                     anySuccess = true;
@@ -86,6 +95,7 @@ final class LyricCandidates implements AutoCloseable {
             } catch (InterruptedException | java.io.InterruptedIOException cancelled) { anyError = true; }
             catch (Exception unavailable) { anyError = true; }
 
+            if (closed || token != generation) return;
             List<Candidate> result = rank(found.values(), duration);
             final boolean failed = !anySuccess && anyError;
             main.post(() -> { if (!closed && token == generation) done.accept(result, failed); });
@@ -95,6 +105,7 @@ final class LyricCandidates implements AutoCloseable {
     void choose(Candidate selected, Consumer<Lyrics> done) {
         final long token = ++generation;
         worker.execute(() -> {
+            if (closed || token != generation) return;
             Lyrics value = null;
             try {
                 long dl = SystemClock.elapsedRealtime() + 6000L;
@@ -103,7 +114,8 @@ final class LyricCandidates implements AutoCloseable {
                     if (!docUrl.isEmpty()) {
                         JSONObject doc = reader.searchRecords(docUrl, dl);
                         if (doc != null) {
-                            Lyrics parsed = ProviderLyrics.ttml(doc.getString("ttml"), Math.max(duration, selected.duration), true).fromSource("LrcRed");
+                            long refDur = selected.duration > 0 ? selected.duration : duration;
+                            Lyrics parsed = ProviderLyrics.ttml(doc.getString("ttml"), refDur, true, 5000L).fromSource("LrcRed");
                             if (parsed.size() > 0) value = parsed;
                         }
                     }
@@ -118,6 +130,7 @@ final class LyricCandidates implements AutoCloseable {
                     value = selected(reader.searchRecords("https://lrclib.net/api/get/" + selected.id, dl), selected, title, artist, duration);
                 }
             } catch (Exception unavailable) {}
+            if (closed || token != generation) return;
             final Lyrics result = value;
             main.post(() -> { if (!closed && token == generation) done.accept(result); });
         });
@@ -130,7 +143,7 @@ final class LyricCandidates implements AutoCloseable {
 
     static String searchQueryTitle(String title, String artist) {
         String base = LyricMatch.searchTitle(title == null ? "" : title, artist == null ? "" : artist);
-        return (base.contains(" - ") || base.contains(" / "))
+        return LyricMatch.hasBilingualSeparator(base)
             ? new LyricMatch().dedupeBilingualTitle(base) : base;
     }
 
@@ -146,7 +159,8 @@ final class LyricCandidates implements AutoCloseable {
 
     static List<Candidate> parse(JSONObject response, String title, String artist, long duration) {
         LinkedHashMap<Long, Candidate> found = new LinkedHashMap<>();
-        if (response == null || duration < 1000 || duration > 3600000 || title.isEmpty() || artist.isEmpty() || title.length() > 512 || artist.length() > 512) {
+        if (response == null || title == null || artist == null || duration < 1000 || duration > 3600000
+                || title.isEmpty() || artist.isEmpty() || title.length() > 512 || artist.length() > 512) {
             return new ArrayList<>();
         }
         JSONArray records = response.optJSONArray("results");
@@ -158,7 +172,7 @@ final class LyricCandidates implements AutoCloseable {
             if (!(item.opt("id") instanceof Number) || !(item.opt("duration") instanceof Number)
                 || !(item.opt("trackName") instanceof String) || !(item.opt("artistName") instanceof String)) continue;
             long id = item.getLong("id"); double seconds = item.getDouble("duration");
-            String name = item.getString("trackName"), who = item.getString("artistName"), album = item.optString("albumName", "");
+            String name = item.getString("trackName"), who = item.getString("artistName"), album = ExtraLyricSources.jsonText(item, "albumName");
             if (id <= 0 || id > 9007199254740991L || item.getDouble("id") != id || name.length() > 512 || who.length() > 512 || album.length() > 512 || !Double.isFinite(seconds)
                 || seconds < 1 || seconds > 3600 || Math.abs(seconds * 1000 - duration) > 15000 || item.optBoolean("instrumental", false)
                 || !identity(match, title, artist, name, who)) continue;
@@ -173,7 +187,8 @@ final class LyricCandidates implements AutoCloseable {
 
     static List<Candidate> parseLrcRed(JSONObject response, String title, String artist, long duration) {
         ArrayList<Candidate> out = new ArrayList<>();
-        if (response == null || duration < 1000 || duration > 3600000 || title.isEmpty() || artist.isEmpty()) return out;
+        if (response == null || title == null || artist == null || duration < 1000 || duration > 3600000
+                || title.isEmpty() || artist.isEmpty()) return out;
         JSONArray hits = response.optJSONArray("hits");
         if (hits == null) return out;
         LyricMatch match = new LyricMatch();
@@ -181,10 +196,10 @@ final class LyricCandidates implements AutoCloseable {
         for (int i = 0; i < Math.min(15, hits.length()); i++) try {
             JSONObject hit = hits.optJSONObject(i);
             if (hit == null) continue;
-            String isrc = hit.optString("isrc", "").trim().toUpperCase(Locale.ROOT);
+            String isrc = ExtraLyricSources.jsonText(hit, "isrc").trim().toUpperCase(Locale.ROOT);
             if (!ExtraLyricSources.validIsrc(isrc) || !seen.add(isrc)) continue;
-            String name = hit.optString("title", ""), who = hit.optString("artist", ""), album = hit.optString("album", "");
-            double sec = hit.optDouble("duration", -1.0);
+            String name = ExtraLyricSources.jsonText(hit, "title"), who = ExtraLyricSources.jsonText(hit, "artist"), album = ExtraLyricSources.jsonText(hit, "album");
+            double sec = hit.opt("duration") instanceof Number ? hit.getDouble("duration") : -1.0;
             if (name.length() > 512 || who.length() > 512 || album.length() > 512 || !Double.isFinite(sec)
                 || sec < 1 || sec > 3600 || Math.abs(sec * 1000.0 - duration) > 15000.0
                 || !identity(match, title, artist, name, who)) continue;
@@ -193,28 +208,47 @@ final class LyricCandidates implements AutoCloseable {
         return out;
     }
 
+    private static final class ScoredKugou {
+        final Candidate candidate; final int score;
+        ScoredKugou(Candidate candidate, int score) { this.candidate = candidate; this.score = score; }
+    }
+
     static List<Candidate> parseKugou(JSONObject response, String title, String artist, long duration) {
-        ArrayList<Candidate> out = new ArrayList<>();
-        if (response == null || duration < 1000 || duration > 3600000 || title.isEmpty() || artist.isEmpty()) return out;
+        ArrayList<ScoredKugou> collected = new ArrayList<>();
+        if (response == null || title == null || artist == null || duration < 1000 || duration > 3600000
+                || title.isEmpty() || artist.isEmpty()) return new ArrayList<>();
         JSONArray items = response.optJSONArray("candidates");
-        if (items == null) return out;
+        if (items == null) return new ArrayList<>();
         LyricMatch match = new LyricMatch();
         HashSet<String> seen = new HashSet<>();
-        for (int i = 0; i < Math.min(15, items.length()) && out.size() < 4; i++) try {
+        for (int i = 0; i < Math.min(15, items.length()); i++) try {
             JSONObject item = items.optJSONObject(i);
             if (item == null) continue;
-            String cid = item.optString("id", "").trim();
-            String key = item.optString("accesskey", "").trim();
+            String cid = ExtraLyricSources.jsonText(item, "id").trim();
+            String key = ExtraLyricSources.jsonText(item, "accesskey").trim();
             if (ExtraLyricSources.kugouDownloadUrl(cid, key).isEmpty() || !seen.add(cid)) continue;
-            String name = item.optString("song", ""), who = item.optString("singer", "");
-            double rawDur = item.optDouble("duration", -1.0);
+            String name = ExtraLyricSources.jsonText(item, "song"), who = ExtraLyricSources.jsonText(item, "singer");
+            double rawDur = item.opt("duration") instanceof Number ? item.getDouble("duration") : -1.0;
             if (rawDur <= 0 || !Double.isFinite(rawDur)) continue;
             double sec = rawDur < 10000.0 ? rawDur : rawDur / 1000.0;
             if (name.length() > 512 || who.length() > 512 || sec < 1 || sec > 3600
                 || Math.abs(sec * 1000.0 - duration) > 15000.0
                 || !identity(match, title, artist, name, who)) continue;
-            out.add(new Candidate(0L, Math.round(sec * 1000.0), name, who, "", true, false, "KuGou", cid, key));
+            int score = item.optInt("score", 0);
+            collected.add(new ScoredKugou(new Candidate(0L, Math.round(sec * 1000.0), name, who, "", true, false, "KuGou", cid, key), score));
         } catch (Exception ignored) {}
+        if (collected.size() > 4) {
+            collected.sort((a, b) -> {
+                int byScore = Integer.compare(b.score, a.score);
+                if (byScore != 0) return byScore;
+                return Long.compare(Math.abs(a.candidate.duration - duration), Math.abs(b.candidate.duration - duration));
+            });
+        } else if (collected.size() > 1) {
+            collected.sort((a, b) -> Integer.compare(b.score, a.score));
+        }
+        int limit = Math.min(4, collected.size());
+        ArrayList<Candidate> out = new ArrayList<>(limit);
+        for (int i = 0; i < limit; i++) out.add(collected.get(i).candidate);
         return out;
     }
 
@@ -240,12 +274,14 @@ final class LyricCandidates implements AutoCloseable {
         Candidate actual = checked.get(0);
         if (!actual.title.equals(candidate.title) || !actual.artist.equals(candidate.artist) || actual.duration != candidate.duration) return null;
         double seconds = record.getDouble("duration");
-        Lyrics parsed = LiveLyrics.parse(record, actual.title, actual.artist, Math.round(seconds * 1000)).lyrics;
+        long candidateDuration = Math.round(seconds * 1000.0);
+        Lyrics parsed = LiveLyrics.parse(record, actual.title, actual.artist, candidateDuration).lyrics;
         if (parsed == null || parsed.size() == 0) return null;
+        long maxCue = Math.max(duration, candidateDuration) + 2000L;
         if (parsed.isSynced()) for (int i = 0; i < parsed.size(); i++) {
-            if (parsed.startAt(i) > duration + 2000) return null;
+            if (parsed.startAt(i) > maxCue) return null;
             Lyrics.Word[] words = parsed.wordsAt(i);
-            if (words != null) for (Lyrics.Word word : words) if (word.end > duration + 2000) return null;
+            if (words != null) for (Lyrics.Word word : words) if (word.end > maxCue) return null;
         }
         return parsed.fromSource("LRCLIB");
     }

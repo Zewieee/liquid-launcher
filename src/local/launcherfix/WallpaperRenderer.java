@@ -34,6 +34,8 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
     }
 
     private static final String TAG = "WallpaperRenderer";
+    private static final long PRESENTATION_TIMEOUT_NS = 350_000_000L;
+    private static final long PRESENTATION_SAFETY_FRAMES = 6L;
     private static final float[] FULL_CROP = {0f, 0f, 1f, 1f};
     private static final String VERT = "attribute vec2 pos;\nvarying vec2 v_uv;\n"
         + "void main(){v_uv=vec2(pos.x,1.0-pos.y);"
@@ -280,6 +282,7 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
                     updateActive();
                     scheduleFrame(0);
                 } catch (Exception error) {
+                    try { detachWindow(); } catch (RuntimeException ignored) {}
                     failRenderer(error);
                 }
             }
@@ -325,9 +328,16 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
         if (closed || !requestedResumed || pending == null || !pending.submitted
             || pending.surface != surface || visibleSurface != surface
             || pending.source.serial != requestSerial || pending.source.completed) return;
-        boolean displayed = pending.timestampSupported
-            ? surface.getTimestamp() >= pending.timestamp
-            : pending.fallbackAfter > 0 && uiUpdates >= pending.fallbackAfter;
+        boolean timedOut = (System.nanoTime() - pending.timestamp) >= PRESENTATION_TIMEOUT_NS;
+        boolean displayed;
+        if (pending.timestampSupported) {
+            if (pending.safetyAfter == 0) pending.safetyAfter = uiUpdates + PRESENTATION_SAFETY_FRAMES;
+            displayed = surface.getTimestamp() >= pending.timestamp
+                || uiUpdates >= pending.safetyAfter
+                || timedOut;
+        } else {
+            displayed = (pending.fallbackAfter > 0 && uiUpdates >= pending.fallbackAfter) || timedOut;
+        }
         if (!displayed) return;
         pending.source.completed = true;
         presentation = null;
@@ -400,18 +410,50 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
             if (transitionStart != 0 && inactiveSince != 0) transitionStart += now - inactiveSince;
             inactiveSince = 0;
         }
-        if (current != null && current.video != null) current.video.setResumed(next);
-        if (incoming != null && incoming.video != null) incoming.video.setResumed(next);
+        RuntimeException firstError = null;
+        if (current != null && current.video != null) {
+            try { current.video.setResumed(next); }
+            catch (RuntimeException error) {
+                if (!next) Log.w(TAG, "Could not pause current video", error);
+                else firstError = error;
+            }
+        }
+        if (incoming != null && incoming.video != null) {
+            try { incoming.video.setResumed(next); }
+            catch (RuntimeException error) {
+                if (!next) Log.w(TAG, "Could not pause incoming video", error);
+                else if (firstError == null) firstError = error;
+            }
+        }
+        if (firstError != null) throw firstError;
     }
 
     private void detachWindow() {
-        if (display != EGL14.EGL_NO_DISPLAY && pbuffer != EGL14.EGL_NO_SURFACE) makeCurrent(pbuffer);
-        if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, window);
-        window = EGL14.EGL_NO_SURFACE;
-        if (windowSurface != null) windowSurface.release();
-        windowSurface = null;
-        windowTexture = null;
-        presentation = null;
+        if (display != EGL14.EGL_NO_DISPLAY && pbuffer != EGL14.EGL_NO_SURFACE) {
+            try { makeCurrent(pbuffer); }
+            catch (RuntimeException error) {
+                Log.w(TAG, "Could not rebind retained EGL surface during detach", error);
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+            }
+        }
+        try {
+            if (window != EGL14.EGL_NO_SURFACE && display != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglDestroySurface(display, window);
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not destroy EGL window surface", error);
+        } finally {
+            window = EGL14.EGL_NO_SURFACE;
+        }
+        try {
+            if (windowSurface != null) windowSurface.release();
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not release window Surface", error);
+        } finally {
+            windowSurface = null;
+            windowTexture = null;
+            presentation = null;
+        }
         updateActive();
     }
 
@@ -502,8 +544,17 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
                         // A driver without presentation timestamps still displays repeated final
                         // frames. Drain queued earlier buffers before acknowledging the handoff.
                         pending.fallbackAfter = uiUpdates + 3;
+                    } else if (pending.safetyAfter == 0) {
+                        pending.safetyAfter = uiUpdates + PRESENTATION_SAFETY_FRAMES;
                     }
                     checkPresented(pending.surface);
+                    if (presentation == pending && !closed) {
+                        ui.postDelayed(new Runnable() {
+                            @Override public void run() {
+                                if (presentation == pending && !closed) checkPresented(pending.surface);
+                            }
+                        }, 360L);
+                    }
                 }
             });
         }
@@ -665,7 +716,7 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
         final SurfaceTexture surface;
         final long timestamp;
         volatile boolean submitted, timestampSupported;
-        volatile long fallbackAfter;
+        volatile long fallbackAfter, safetyAfter;
         Presentation(Source source, SurfaceTexture surface, long timestamp) {
             this.source = source; this.surface = surface; this.timestamp = timestamp;
         }

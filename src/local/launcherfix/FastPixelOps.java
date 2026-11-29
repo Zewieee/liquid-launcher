@@ -40,7 +40,7 @@ public final class FastPixelOps {
 
     /** Mild unsharp mask for covers that are enlarged for the popup; rotates 3 row buffers (1 getPixels/row). */
     public static Bitmap sharpen(Bitmap bitmap, float amount) {
-        if (bitmap == null || bitmap.isRecycled() || amount <= 0f) return bitmap;
+        if (bitmap == null || bitmap.isRecycled() || !bitmap.isMutable() || amount <= 0f) return bitmap;
         int width = bitmap.getWidth(), height = bitmap.getHeight();
         if (width < 3 || height < 3) return bitmap;
         synchronized (SHARPEN_LOCK) {
@@ -112,11 +112,12 @@ public final class FastPixelOps {
 
     /** Simultaneous 3-channel box blur (3 passes, radius 4) with zero per-call heap allocations. */
     public static Bitmap blur(Bitmap bitmap) {
-        if (bitmap == null || bitmap.isRecycled()) return bitmap;
+        if (bitmap == null || bitmap.isRecycled() || !bitmap.isMutable()) return bitmap;
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
-        int n = width * height;
-        if (width <= 0 || height <= 0 || n <= 0) return bitmap;
+        long total = (long) width * height;
+        if (width <= 0 || height <= 0 || total > Integer.MAX_VALUE) return bitmap;
+        int n = (int) total;
         synchronized (BLUR_LOCK) {
             if (RustBlur.tryBlur(bitmap)) return bitmap;
             if (blurPixels.length < n) {
@@ -210,6 +211,9 @@ public final class FastPixelOps {
         float[] offsetY = g.offsetY;
         float[] dispersion = g.dispersion;
         float[] specular = g.specular;
+        if (specular != null) {
+            Arrays.fill(specular, 0, Math.min(specular.length, i3 * i4), 0.0f);
+        }
 
         float f15 = f11 / i3;
         float f16 = f12 / i4;
@@ -232,7 +236,6 @@ public final class FastPixelOps {
                 float fMin = (Math.min(Math.max(fAbs, fAbs2), 0.0f) + fSqrt) - f13;
                 int iClamp = (int) ((clampF(0.5f - (fMin / fMax), 0.0f, 1.0f) * 255.0f) + 0.5f);
                 alpha[i7] = iClamp;
-                specular[i7] = 0.0f;
                 if (iClamp != 0) {
                     float f8, f9;
                     if (fSqrt > 1.0E-4f) {
@@ -266,10 +269,10 @@ public final class FastPixelOps {
             }
             int width = bitmap2.getWidth();
             int height = bitmap2.getHeight();
-            if (width <= 0 || height <= 0) return;
+            if (width <= 0 || height <= 0 || (long) width * height > Integer.MAX_VALUE) return;
             int width2 = bitmap.getWidth();
             int height2 = bitmap.getHeight();
-            if (width2 < 2 || height2 < 2) return;
+            if (width2 < 2 || height2 < 2 || width2 > 8192 || height2 > 8192) return;
 
             int generationId = bitmap.getGenerationId();
             if (Shamsi.sourceBitmap != bitmap || Shamsi.sourceGeneration != generationId
@@ -326,10 +329,14 @@ public final class FastPixelOps {
 
     static void lensJava(int[] source, int[] result, LiquidLensKernel$Geometry geom, int width2, int height2,
                          float f, float f2, float f3, float f4, float f7, float f8) {
+        if (geom == null || source == null || result == null
+                || width2 < 2 || height2 < 2 || width2 > 8192 || height2 > 8192) return;
         int width = geom.width, height = geom.height;
+        if (width <= 0 || height <= 0
+                || (long) width2 * height2 > source.length
+                || (long) width * height > result.length) return;
             float fClamp = clampF(f8, 0.0f, 1.0f);
             float fMax3 = ((0.6f * fClamp) + 1.0f) * Math.max(0.0f, f7);
-            float f12 = 1.0f - (fClamp * 0.35f);
             float f13 = f3 / width;
             float f14 = f4 / height;
 
@@ -337,7 +344,6 @@ public final class FastPixelOps {
             float[] offXArr = geom.offsetX;
             float[] offYArr = geom.offsetY;
             float[] dispArr = geom.dispersion;
-            float[] specArr = geom.specular;
             int[] srcPixels = source;
             int[] dstPixels = result;
             float maxX = width2 - 1.001f;
@@ -400,10 +406,9 @@ public final class FastPixelOps {
                         chB = sampleChannelFast(srcPixels, width2, maxX, maxY, bx, by, 0);
                     }
 
-                    float f22 = specArr[i5] * f12;
-                    int outR = Math.max(0, Math.min(255, (int) ((chR * 0.97f) + 7.65f + f22)));
-                    int outG = Math.max(0, Math.min(255, (int) (((chG * 0.97f) + 7.65f) + f22)));
-                    int outB = Math.max(0, Math.min(255, (int) ((chB * 0.97f) + 7.65f + f22)));
+                    int outR = Math.max(0, Math.min(255, (int) ((chR * 0.97f) + 7.65f)));
+                    int outG = Math.max(0, Math.min(255, (int) ((chG * 0.97f) + 7.65f)));
+                    int outB = Math.max(0, Math.min(255, (int) ((chB * 0.97f) + 7.65f)));
                     dstPixels[i5] = (i8 << 24) | (outR << 16) | (outG << 8) | outB;
                 }
             }
@@ -477,6 +482,7 @@ public final class FastPixelOps {
                         iAlpha = clampByte(iAlpha * fMin);
                         if (iAlpha == 0) {
                             iArr[i11] = 0;
+                            continue;
                         } else if (!z3 && !z2 && fMin > 0.0f) {
                             float f4 = 1.0f - fMin;
                             iClamp = clampByte((iClamp - (i7 * f4)) / fMin);
@@ -620,7 +626,7 @@ public final class FastPixelOps {
             blurTB = empty;
         }
         synchronized (Shamsi.class) {
-            Arrays.fill(Shamsi.CACHE, null);
+            if (Shamsi.CACHE != null) Arrays.fill(Shamsi.CACHE, null);
             Shamsi.nextCache = 0;
             Shamsi.sourceBitmap = null;
             Shamsi.sourceGeneration = -1;

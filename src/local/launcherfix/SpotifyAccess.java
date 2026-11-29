@@ -9,12 +9,29 @@ final class SpotifyAccess {
  private static volatile String access="",agent="";private static volatile long until,retryAt;
  static String authorization(){return SystemClock.elapsedRealtime()<until ? access : "";}
  static String agent(){return agent;}
- static void clear(){access="";until=0;}
+ static void clear(){
+  access="";until=0;
+  try{
+   android.webkit.CookieManager cookies=android.webkit.CookieManager.getInstance();
+   if(cookies!=null){cookies.removeAllCookies(null);cookies.flush();}
+  }catch(Throwable ignored){}
+  Runnable clearStorage=()->{
+   try{
+    WebStorage storage=WebStorage.getInstance();
+    if(storage!=null)storage.deleteAllData();
+   }catch(Throwable ignored){}
+  };
+  try{
+   Looper mainLooper=Looper.getMainLooper();
+   if(mainLooper==null||Looper.myLooper()==mainLooper)clearStorage.run();
+   else new Handler(mainLooper).post(clearStorage);
+  }catch(Throwable ignored){}
+ }
  static boolean page(String value){try{Uri u=Uri.parse(value);String host=u.getHost();return "https".equals(u.getScheme()) && u.getUserInfo()==null && (u.getPort()==-1||u.getPort()==443) && ("open.spotify.com".equals(host)||"accounts.spotify.com".equals(host)||"www.spotify.com".equals(host));}catch(Exception bad){return false;}}
  static boolean lyricRequest(String value){try{Uri u=Uri.parse(value);return "https".equals(u.getScheme()) && "spclient.wg.spotify.com".equals(u.getHost()) && u.getUserInfo()==null && (u.getPort()==-1||u.getPort()==443) && u.getPath().matches("/color-lyrics/v2/track/[A-Za-z0-9]{22}");}catch(Exception bad){return false;}}
  static boolean sessionRequest(String value){try{Uri u=Uri.parse(value);return "https".equals(u.getScheme()) && u.getUserInfo()==null && (u.getPort()==-1||u.getPort()==443) && java.util.Arrays.asList("spclient.wg.spotify.com","api.spotify.com","api-partner.spotify.com").contains(u.getHost());}catch(Exception bad){return false;}}
  static Dialog show(Activity owner,boolean vi,String id,long duration,Runnable complete){
-  Session session=new Session(owner,vi,id,duration,complete);session.open();return session.dialog;
+  Session session=new Session(owner,vi,id,duration,complete);session.open();return session.closed ? null : session.dialog;
  }
  private static final class Session {
   final Activity owner;final boolean vi;final String id;final long duration;final Runnable complete;
@@ -61,13 +78,37 @@ final class SpotifyAccess {
     try(InputStream input=http.getInputStream()){byte[] buffer=new byte[4096];int n;while((n=input.read(buffer))!=-1){if(closed||Thread.currentThread().isInterrupted()||SystemClock.elapsedRealtime()>deadline)throw new InterruptedIOException();if(bytes.size()+n>262144)throw new IOException("Spotify size");bytes.write(buffer,0,n);}}
     Lyrics lyrics=SpotifyLyrics.parse(new JSONObject(new String(bytes.toByteArray(),StandardCharsets.UTF_8)),duration);success=lyrics.size()>0;
    }catch(Exception unavailable){/* Keep the existing lyric sources; do not log credentials or response bodies. */}
-   finally{HttpURLConnection http=connection;connection=null;if(http!=null)http.disconnect();}
+   finally{HttpURLConnection http=connection;connection=null;if(http!=null)try{http.disconnect();}catch(Throwable ignored){}}
    final boolean ready=success;final int response=code;
    main.post(()->{checking=false;if(closed)return;android.util.Log.i("SpotifyAccess","Lyrics verification HTTP="+response+" ready="+ready);
-    if(ready){agent=userAgent;access=candidate;until=SystemClock.elapsedRealtime()+1200000;Toast.makeText(owner,vi?"Đã kết nối lời Spotify":"Spotify lyrics connected",Toast.LENGTH_LONG).show();dialog.dismiss();}
+    if(ready){agent=userAgent;access=candidate;until=SystemClock.elapsedRealtime()+1200000;Toast.makeText(owner,vi?"Đã kết nối lời Spotify":"Spotify lyrics connected",Toast.LENGTH_LONG).show();try{if(dialog.isShowing())dialog.dismiss();}catch(Throwable ignored){}}
     else status.setText(vi?"Chưa lấy được lời. Đăng nhập rồi mở Lyrics; các nguồn cũ vẫn hoạt động.":"Lyrics unavailable. Sign in and open Lyrics; existing sources remain available.");
    });});
   }
-  void close(){if(closed)return;closed=true;main.removeCallbacksAndMessages(null);HttpURLConnection http=connection;connection=null;if(http!=null)http.disconnect();worker.shutdownNow();if(web!=null){web.stopLoading();web.destroy();web=null;}if(dialog.isShowing())dialog.dismiss();complete.run();}
+  void close(){
+   if(closed)return;
+   closed=true;
+   main.removeCallbacksAndMessages(null);
+   final HttpURLConnection http=connection;
+   connection=null;
+   worker.shutdownNow();
+   if(http!=null){
+    Thread closer=new Thread(()->{try{http.disconnect();}catch(Throwable ignored){}},"spotify-access-close");
+    closer.setDaemon(true);
+    closer.start();
+   }
+   if(web!=null){
+    WebView w=web;
+    web=null;
+    try{
+     w.stopLoading();
+     ViewParent parent=w.getParent();
+     if(parent instanceof ViewGroup)((ViewGroup)parent).removeView(w);
+     w.destroy();
+    }catch(Throwable ignored){}
+   }
+   try{if(dialog.isShowing())dialog.dismiss();}catch(Throwable ignored){}
+   complete.run();
+  }
  }
 }

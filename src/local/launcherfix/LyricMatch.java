@@ -35,12 +35,19 @@ final class LyricMatch {
         "(?i)\\s*(?:[,;]|\\s+&\\s+|\\s+(?:feat\\.?|ft\\.?|featuring|with)\\s+)\\s*");
     private static final Pattern ARTIST_CHANNEL_SUFFIX = Pattern.compile(
         "(?i)^(.{2,}?)(?:\\s*-\\s*topic|\\s+official(?:\\s+youtube)?(?:\\s+channel|\\s+music)?|(?:\\s+|(?<=[a-z0-9]))vevo)\\s*$");
+    private static final Pattern CV_SUFFIX = Pattern.compile("(?i)\\s*[(\\uFF08]\\s*CV[.:：][^)\\uFF09]*[)\\uFF09]");
+    private static final Pattern MULTI_WS = Pattern.compile("\\s+");
+    private static final Pattern NON_ALNUM = Pattern.compile("[^\\p{L}\\p{N}]");
 
     private Tokenizer tokenizer;
     private final Map<String,String> readings=new HashMap<>();
 
     static boolean hasVersionWords(String text) {
         return text != null && VERSION_WORDS.matcher(text).find();
+    }
+
+    static boolean hasBilingualSeparator(String text) {
+        return text != null && BILINGUAL_SEP.matcher(text).find();
     }
 
     static String cleanTitle(String text) {
@@ -84,13 +91,14 @@ final class LyricMatch {
     static String searchTitle(String title, String artist) {
         String cleaned = cleanTitle(title);
         if (cleaned.isEmpty()) return "";
+        String safeArtist = artist == null ? "" : artist;
         String work = cleaned;
 
         // 1. Leading [Artist] or 【Artist】 bracket
         Matcher lead = LEADING_BRACKET.matcher(work);
         if (lead.find()) {
             String tag = lead.group(1).trim();
-            if (!artist.isEmpty() && artistTokensMatch(tag, artist) && !hasVersionWords(tag)) {
+            if (!safeArtist.isEmpty() && artistTokensMatch(tag, safeArtist) && !hasVersionWords(tag)) {
                 String rest = work.substring(lead.end()).trim();
                 if (!rest.isEmpty()) {
                     work = TRACK_NUMBER.matcher(rest).replaceFirst("").trim();
@@ -105,9 +113,9 @@ final class LyricMatch {
             String inner = corner.group(2).trim();
             String suffix = trimSeparators(corner.group(3));
             boolean prefixMatchesArtist = prefix.isEmpty()
-                || (!artist.isEmpty() && !hasVersionWords(prefix) && artistTokensMatch(prefix, artist));
+                || (!safeArtist.isEmpty() && !hasVersionWords(prefix) && artistTokensMatch(prefix, safeArtist));
             boolean suffixMatchesArtist = suffix.isEmpty()
-                || (!artist.isEmpty() && !hasVersionWords(suffix) && artistTokensMatch(suffix, artist));
+                || (!safeArtist.isEmpty() && !hasVersionWords(suffix) && artistTokensMatch(suffix, safeArtist));
             if (!inner.isEmpty() && prefixMatchesArtist) {
                 if (suffixMatchesArtist) {
                     work = inner;
@@ -122,12 +130,12 @@ final class LyricMatch {
         work = trimTrailingSeparators(work);
 
         // 4. Leading "Artist - Title" prefix when uploader included artist in video title
-        if (!artist.isEmpty()) {
+        if (!safeArtist.isEmpty()) {
             String[] parts = ARTIST_PREFIX_SEP.split(work, 2);
             if (parts.length == 2) {
                 String left = trimSeparators(parts[0]);
                 String right = parts[1].trim();
-                if (!left.isEmpty() && !right.isEmpty() && !hasVersionWords(left) && artistTokensMatch(left, artist)) {
+                if (!left.isEmpty() && !right.isEmpty() && !hasVersionWords(left) && artistTokensMatch(left, safeArtist)) {
                     String candidate = TRACK_NUMBER.matcher(right).replaceFirst("").trim();
                     Matcher rightCorner = CORNER_QUOTED.matcher(candidate);
                     if (rightCorner.matches() && trimSeparators(rightCorner.group(1)).isEmpty()
@@ -159,12 +167,12 @@ final class LyricMatch {
         }
         if (!changed) return input;
         m.appendTail(sb);
-        return sb.toString().replaceAll("\\s+", " ").trim();
+        return MULTI_WS.matcher(sb.toString()).replaceAll(" ").trim();
     }
 
     private static String trimSeparators(String text) {
         if (text == null) return "";
-        String s = text.replaceAll("\\s+", " ").trim();
+        String s = MULTI_WS.matcher(text).replaceAll(" ").trim();
         while (!s.isEmpty()) {
             char first = s.charAt(0);
             if (first == ',' || first == '-' || first == '\u2013' || first == '\u2014' || first == '/' || first == ':') {
@@ -175,7 +183,7 @@ final class LyricMatch {
     }
 
     private static String trimTrailingSeparators(String text) {
-        String s = text.replaceAll("\\s+", " ").trim();
+        String s = MULTI_WS.matcher(text).replaceAll(" ").trim();
         while (!s.isEmpty()) {
             char last = s.charAt(s.length() - 1);
             if (last == ',' || last == '-' || last == '\u2013' || last == '\u2014' || last == '/' || last == ':') {
@@ -202,7 +210,7 @@ final class LyricMatch {
 
     static String stripArtistNoise(String value) {
         if (value == null) return "";
-        String s = value.replaceFirst("(?i)\\s*\\(CV[.:：].*\\)\\s*$", "").trim();
+        String s = MULTI_WS.matcher(CV_SUFFIX.matcher(value).replaceAll(" ")).replaceAll(" ").trim();
         Matcher m = ARTIST_CHANNEL_SUFFIX.matcher(s);
         if (m.matches()) {
             String core = m.group(1).trim();
@@ -220,29 +228,44 @@ final class LyricMatch {
     }
 
     private static String key(String text) {
-        return Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+        if (text == null || text.isEmpty()) return "";
+        return NON_ALNUM.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)).replaceAll("");
+    }
+
+    private static boolean hasKana(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if ((c >= 0x3041 && c <= 0x30fa) || (c >= 0xff66 && c <= 0xff9d)) return true;
+        }
+        return false;
     }
 
     private static boolean hasHan(String value) {
-        for (int i = 0; i < value.length(); i++) {
-            if (Character.UnicodeScript.of(value.charAt(i)) == Character.UnicodeScript.HAN) return true;
+        for (int i = 0; i < value.length(); ) {
+            int cp = value.codePointAt(i);
+            if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) return true;
+            i += Character.charCount(cp);
         }
         return false;
     }
 
     String reading(String text) {
-        if (!text.matches("(?s).*[\\u3041-\\u30fa\\uff66-\\uff9d].*")) return text;
+        if (text == null || text.isEmpty()) return "";
+        boolean kana = hasKana(text);
+        boolean han = hasHan(text);
+        if (!kana && !han) return text;
         String cached = readings.get(text);
         if (cached != null) return cached;
         if (Thread.currentThread().isInterrupted()) return text;
         String result;
-        if (!hasHan(text)) {
+        if (!han) {
             // Pure hiragana/katakana converts in <0.1ms without cold-loading the 13MB Kuromoji dictionary.
             result = JapaneseRomaji.kana(text).trim();
         } else {
             if (tokenizer == null) tokenizer = JapaneseRomaji.obtainTokenizer();
             result = JapaneseRomaji.alias(tokenizer, text);
         }
+        if (result.isEmpty()) result = text;
         readings.put(text, result);
         return result;
     }
@@ -258,8 +281,8 @@ final class LyricMatch {
         if (parts.length != 2) return text;
         String left = parts[0].trim(), right = parts[1].trim();
         if (left.isEmpty() || right.isEmpty()) return text;
-        boolean leftJp = left.matches("(?s).*[\\u3041-\\u30fa\\uff66-\\uff9d\\u4e00-\\u9fff].*");
-        boolean rightJp = right.matches("(?s).*[\\u3041-\\u30fa\\uff66-\\uff9d\\u4e00-\\u9fff].*");
+        boolean leftJp = hasKana(left) || hasHan(left);
+        boolean rightJp = hasKana(right) || hasHan(right);
         if (leftJp && !rightJp) {
             String leftKey = key(reading(left)), rightKey = key(right);
             if (!leftKey.isEmpty() && leftKey.equals(rightKey)) return left;
@@ -272,7 +295,10 @@ final class LyricMatch {
 
     private boolean equivalent(String a, String b) {
         String left = key(a), right = key(b);
-        return !left.isEmpty() && (left.equals(right) || !right.isEmpty() && key(reading(a)).equals(key(reading(b))));
+        if (left.isEmpty() || right.isEmpty()) return false;
+        if (left.equals(right)) return true;
+        String ra = key(reading(a)), rb = key(reading(b));
+        return !ra.isEmpty() && ra.equals(rb);
     }
 
     boolean title(String requested, String returned) {

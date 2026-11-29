@@ -8,7 +8,6 @@ import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
-import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -19,9 +18,7 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
 import android.os.Handler;
@@ -58,6 +55,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -104,14 +104,33 @@ public final class CrystalSoundEngine {
     };
 
     private static final Object LOCK = new Object();
+    private static final ThreadPoolExecutor SFX_WORKER = createSfxWorker();
     private static volatile int sMode = -1;
     private static volatile boolean sInitialized = false;
     private static volatile boolean sReady = false;
-    private static SoundPool sPool;
-    private static File sSfxDir;
-    private static Context sApp;
+    private static volatile int sPreloadGen = 0;
+    private static volatile SoundPool sPool;
+    private static volatile File sSfxDir;
+    private static volatile Context sApp;
     private static final int[][] sSoundIds = new int[MODE_MAX + 1][SND_COUNT];
+    private static final boolean[][] sSampleReady = new boolean[MODE_MAX + 1][SND_COUNT];
     private static final boolean[] sPackLoaded = new boolean[MODE_MAX + 1];
+    private static final boolean[] sPackLoading = new boolean[MODE_MAX + 1];
+
+    private static ThreadPoolExecutor createSfxWorker() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+            1, 1, 30L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(),
+            r -> {
+                Thread t = new Thread(r, "crystal-sfx");
+                t.setDaemon(true);
+                t.setPriority(Thread.NORM_PRIORITY - 1);
+                return t;
+            }
+        );
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
 
     private static long sLastKeyEventDownTime = -1L;
     private static int sLastKeyEventCode = -1;
@@ -152,23 +171,6 @@ public final class CrystalSoundEngine {
         }
     }
 
-    public static int cycleMode(Context context) {
-        int cur = getMode(context);
-        int next;
-        if (cur >= MODE_CRYSTAL && cur < MODE_MAX) {
-            next = cur + 1;
-        } else if (cur == MODE_MAX) {
-            next = MODE_OFF;
-        } else {
-            next = MODE_CRYSTAL;
-        }
-        setMode(context, next);
-        if (next != MODE_OFF) {
-            playSelect(context);
-        }
-        return next;
-    }
-
     public static String modeLabel(int mode, boolean vi) {
         switch (mode) {
             case MODE_OFF:
@@ -198,15 +200,18 @@ public final class CrystalSoundEngine {
             if (sInitialized) return;
             sInitialized = true;
             getMode(app);
-            Thread worker = new Thread(new Runnable() {
+        }
+        try {
+            SFX_WORKER.execute(new Runnable() {
                 @Override
                 public void run() {
                     initSoundPoolBackground(app);
                 }
-            }, "crystal-sfx-init");
-            worker.setDaemon(true);
-            worker.setPriority(Thread.NORM_PRIORITY - 1);
-            worker.start();
+            });
+        } catch (Throwable ignored) {
+            synchronized (LOCK) {
+                if (sPool == null) sInitialized = false;
+            }
         }
     }
 
@@ -224,68 +229,131 @@ public final class CrystalSoundEngine {
                 .setUsage(AudioAttributes.USAGE_GAME)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
-            SoundPool pool = new SoundPool.Builder()
+            final SoundPool pool = new SoundPool.Builder()
                 .setMaxStreams(4)
                 .setAudioAttributes(attrs)
                 .build();
+            pool.setOnLoadCompleteListener(new SoundPool.OnLoadCompleteListener() {
+                @Override
+                public void onLoadComplete(SoundPool sp, int sampleId, int status) {
+                    if (status != 0 || sampleId == 0) return;
+                    synchronized (LOCK) {
+                        if (sp != sPool) return;
+                        for (int p = MODE_CRYSTAL; p <= MODE_MAX; p++) {
+                            for (int s = 0; s < SND_COUNT; s++) {
+                                if (sSoundIds[p][s] == sampleId) {
+                                    sSampleReady[p][s] = true;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
 
             sPool = pool;
+            sReady = true;
             int active = getMode(app);
             if (active >= MODE_CRYSTAL && active <= MODE_MAX) {
-                ensurePackLoadedAsync(active);
+                ensurePackLoadedSync(active, -1);
             }
-            sReady = true;
-        } catch (Throwable ignored) {}
-    }
-
-    private static void ensurePackLoadedSync(int pack) {
-        if (pack < MODE_CRYSTAL || pack > MODE_MAX) return;
-        synchronized (LOCK) {
-            if (sPackLoaded[pack] || sPool == null || sSfxDir == null) return;
-            try {
-                File[] files = new File[SND_COUNT];
-                for (int s = 0; s < SND_COUNT; s++) {
-                    files[s] = new File(sSfxDir, PACK_PREFIX[pack] + "_" + SND_NAMES[s]);
+        } catch (Throwable ignored) {
+            synchronized (LOCK) {
+                if (sPool == null) {
+                    sInitialized = false;
                 }
-                if (!allValid(files)) {
-                    synthesizePack(pack, files);
-                }
-                for (int s = 0; s < SND_COUNT; s++) {
-                    sSoundIds[pack][s] = sPool.load(files[s].getAbsolutePath(), 1);
-                }
-                sPackLoaded[pack] = true;
-            } catch (Throwable ignored) {}
+            }
         }
     }
 
-    private static void ensurePackLoadedAsync(final int pack) {
-        if (pack < MODE_CRYSTAL || pack > MODE_MAX || sPackLoaded[pack]) return;
-        Thread worker = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                ensurePackLoadedSync(pack);
+    private static void ensurePackLoadedSync(int pack, int expectedGen) {
+        if (pack < MODE_CRYSTAL || pack > MODE_MAX) return;
+        File dir;
+        synchronized (LOCK) {
+            if (expectedGen >= 0 && sPreloadGen != expectedGen) return;
+            if (sPackLoaded[pack] || sPool == null || sSfxDir == null) return;
+            dir = sSfxDir;
+        }
+        try {
+            File[] files = new File[SND_COUNT];
+            for (int s = 0; s < SND_COUNT; s++) {
+                files[s] = new File(dir, PACK_PREFIX[pack] + "_" + SND_NAMES[s]);
             }
-        }, "crystal-sfx-pack");
-        worker.setDaemon(true);
-        worker.setPriority(Thread.NORM_PRIORITY - 1);
-        worker.start();
+            if (!allValid(files)) {
+                synthesizePack(pack, files);
+            }
+            synchronized (LOCK) {
+                if (expectedGen >= 0 && sPreloadGen != expectedGen) return;
+                SoundPool pool = sPool;
+                if (sPackLoaded[pack] || pool == null) return;
+                for (int s = 0; s < SND_COUNT; s++) {
+                    sSampleReady[pack][s] = false;
+                    sSoundIds[pack][s] = pool.load(files[s].getAbsolutePath(), 1);
+                }
+                sPackLoaded[pack] = true;
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void ensurePackLoadedAsync(final int pack) {
+        if (pack < MODE_CRYSTAL || pack > MODE_MAX) return;
+        synchronized (LOCK) {
+            if (sPackLoaded[pack] || sPackLoading[pack]) return;
+            sPackLoading[pack] = true;
+        }
+        try {
+            SFX_WORKER.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        ensurePackLoadedSync(pack, -1);
+                    } finally {
+                        synchronized (LOCK) {
+                            sPackLoading[pack] = false;
+                        }
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+            synchronized (LOCK) {
+                sPackLoading[pack] = false;
+            }
+        }
     }
 
     private static void preloadAllPacksAsync() {
-        Thread worker = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                for (int p = MODE_CRYSTAL; p <= MODE_MAX; p++) {
-                    ensurePackLoadedSync(p);
+        final int gen;
+        synchronized (LOCK) {
+            gen = ++sPreloadGen;
+        }
+        try {
+            SFX_WORKER.execute(new Runnable() {
+                @Override
+                public void run() {
+                    for (int p = MODE_CRYSTAL; p <= MODE_MAX; p++) {
+                        if (sPreloadGen != gen) return;
+                        ensurePackLoadedSync(p, gen);
+                    }
                 }
-            }
-        }, "crystal-sfx-preview");
-        worker.setDaemon(true);
-        worker.setPriority(Thread.NORM_PRIORITY - 1);
-        worker.start();
+            });
+        } catch (Throwable ignored) {}
     }
 
-    public static void unloadInactivePacks(int keepPack) {
+    public static void unloadInactivePacks(final int keepPack) {
+        synchronized (LOCK) {
+            ++sPreloadGen;
+        }
+        try {
+            SFX_WORKER.execute(new Runnable() {
+                @Override
+                public void run() {
+                    unloadInactivePacksSync(keepPack);
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private static void unloadInactivePacksSync(int keepPack) {
         synchronized (LOCK) {
             SoundPool pool = sPool;
             if (pool == null) return;
@@ -299,6 +367,7 @@ public final class CrystalSoundEngine {
                         } catch (Throwable ignored) {}
                         sSoundIds[p][s] = 0;
                     }
+                    sSampleReady[p][s] = false;
                 }
                 sPackLoaded[p] = false;
             }
@@ -376,19 +445,20 @@ public final class CrystalSoundEngine {
         byte[] buf = new byte[16384];
         for (File out : files) {
             File tmp = new File(out.getPath() + ".tmp");
-            java.io.InputStream in = app.getAssets().open("sfx_steam/" + out.getName());
             try {
-                FileOutputStream os = new FileOutputStream(tmp);
-                try {
+                try (java.io.InputStream in = app.getAssets().open("sfx_steam/" + out.getName());
+                     FileOutputStream os = new FileOutputStream(tmp)) {
                     int r;
                     while ((r = in.read(buf)) > 0) os.write(buf, 0, r);
-                } finally {
-                    os.close();
                 }
-            } finally {
-                in.close();
+                if (!tmp.renameTo(out) && !(out.exists() && out.delete() && tmp.renameTo(out))) {
+                    throw new IOException("rename " + out);
+                }
+            } catch (IOException | RuntimeException e) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                throw e;
             }
-            if (!tmp.renameTo(out)) throw new IOException("rename " + out);
         }
     }
 
@@ -492,13 +562,6 @@ public final class CrystalSoundEngine {
         playInternal(mode, SND_SELECT, 0.25f, 0.25f, 1.0f);
     }
 
-    public static void playHold(Context context) {
-        int mode = getMode(context);
-        if (mode == MODE_OFF) return;
-        ensureInit(context);
-        playInternal(mode, SND_HOLD, 0.26f, 0.26f, 1.0f);
-    }
-
     public static void playOpen(Context context) {
         int mode = getMode(context);
         if (mode == MODE_OFF) return;
@@ -531,15 +594,24 @@ public final class CrystalSoundEngine {
     }
 
     private static void playInternal(int mode, int sndIndex, float leftVol, float rightVol, float rate) {
-        if (!sReady) return;
+        if (!sReady || mode <= MODE_OFF || mode > MODE_MAX) return;
         SoundPool pool = sPool;
-        if (pool == null || mode <= MODE_OFF || mode > MODE_MAX) return;
-        if (!sPackLoaded[mode]) {
+        if (pool == null) return;
+        int id = 0;
+        boolean loaded;
+        boolean ready = false;
+        synchronized (LOCK) {
+            loaded = sPackLoaded[mode];
+            if (loaded) {
+                id = sSoundIds[mode][sndIndex];
+                ready = sSampleReady[mode][sndIndex];
+            }
+        }
+        if (!loaded) {
             ensurePackLoadedAsync(mode);
             return;
         }
-        int id = sSoundIds[mode][sndIndex];
-        if (id != 0) {
+        if (id != 0 && ready) {
             try {
                 pool.play(id, leftVol, rightVol, 1, 0, rate);
             } catch (Throwable ignored) {}
@@ -574,6 +646,31 @@ public final class CrystalSoundEngine {
         playInternal(mode, SND_SELECT, 0.26f, 0.26f, 1.0f);
     }
 
+    private static TextView createSettingRow(Context context, float dp, String tag) {
+        TextView row = new TextView(context);
+        row.setTag(tag);
+        row.setId(View.generateViewId());
+        row.setFocusable(true);
+        row.setClickable(true);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int padH = Math.round(14 * dp);
+        row.setPadding(padH, 0, padH, 0);
+        row.setTextSize(13);
+        row.setTextColor(0xffffffff);
+        row.setSingleLine(true);
+        row.setEllipsize(TextUtils.TruncateAt.END);
+        return row;
+    }
+
+    private static void addSettingRow(LinearLayout parent, float dp, TextView row) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            Math.round(44 * dp)
+        );
+        lp.topMargin = Math.round(6 * dp);
+        parent.addView(row, lp);
+    }
+
     /**
      * Attaches the Multi-Pack UI Sound row and Wallpaper Transition Quick-Select row
      * inside SettingsPopup (Launcher Settings).
@@ -583,24 +680,7 @@ public final class CrystalSoundEngine {
         final Context context = popup.activity;
         ensureInit(context);
 
-        final TextView row = new TextView(context);
-        row.setTag(TAG_SETTING);
-        row.setId(View.generateViewId());
-        row.setFocusable(true);
-        row.setClickable(true);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        int padH = Math.round(14 * popup.dp);
-        row.setPadding(padH, 0, padH, 0);
-        row.setTextSize(13);
-        row.setTextColor(0xffffffff);
-        row.setSingleLine(true);
-        row.setEllipsize(TextUtils.TruncateAt.END);
-        row.setCompoundDrawablesRelativeWithIntrinsicBounds(
-            null, null, new TrailingChevronBadgeDrawable(popup.dp), null
-        );
-        row.setCompoundDrawablePadding(Math.round(8 * popup.dp));
-        ClearGlass.shadow(row, popup.dp);
-        row.setBackground(new ClearGlass.Plate(14 * popup.dp, popup.dp, -1));
+        final TextView row = createSettingRow(context, popup.dp, TAG_SETTING);
 
         final Runnable updateLabel = new Runnable() {
             @Override
@@ -623,12 +703,7 @@ public final class CrystalSoundEngine {
             }
         });
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            Math.round(44 * popup.dp)
-        );
-        lp.topMargin = Math.round(6 * popup.dp);
-        rows.addView(row, lp);
+        addSettingRow(rows, popup.dp, row);
 
         attachTransitionSetting(popup);
         attachAmbientSetting(popup);
@@ -646,11 +721,6 @@ public final class CrystalSoundEngine {
         outerShell.setTag(TAG_POPUP_SHELL);
         int shellPad = Math.round(5 * dp);
         outerShell.setPadding(shellPad, shellPad, shellPad, shellPad);
-        float outerRadiusPx = Math.round(29 * dp);
-        GradientDrawable outerBg = new GradientDrawable();
-        outerBg.setColor(Color.TRANSPARENT);
-        outerBg.setCornerRadius(outerRadiusPx);
-        outerShell.setBackground(outerBg);
         outerShell.addView(panel, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT
@@ -666,24 +736,7 @@ public final class CrystalSoundEngine {
         if (col2.findViewWithTag(TAG_TRANSITION_SETTING) != null) return;
 
         final Context context = popup.activity;
-        final TextView transRow = new TextView(context);
-        transRow.setTag(TAG_TRANSITION_SETTING);
-        transRow.setId(View.generateViewId());
-        transRow.setFocusable(true);
-        transRow.setClickable(true);
-        transRow.setGravity(Gravity.CENTER_VERTICAL);
-        int padH = Math.round(14 * popup.dp);
-        transRow.setPadding(padH, 0, padH, 0);
-        transRow.setTextSize(13);
-        transRow.setTextColor(0xffffffff);
-        transRow.setSingleLine(true);
-        transRow.setEllipsize(TextUtils.TruncateAt.END);
-        transRow.setCompoundDrawablesRelativeWithIntrinsicBounds(
-            null, null, new TrailingChevronBadgeDrawable(popup.dp), null
-        );
-        transRow.setCompoundDrawablePadding(Math.round(8 * popup.dp));
-        ClearGlass.shadow(transRow, popup.dp);
-        transRow.setBackground(new ClearGlass.Plate(14 * popup.dp, popup.dp, -1));
+        final TextView transRow = createSettingRow(context, popup.dp, TAG_TRANSITION_SETTING);
 
         final Runnable updateTransLabel = new Runnable() {
             @Override
@@ -706,12 +759,7 @@ public final class CrystalSoundEngine {
             }
         });
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            Math.round(44 * popup.dp)
-        );
-        lp.topMargin = Math.round(6 * popup.dp);
-        col2.addView(transRow, lp);
+        addSettingRow(col2, popup.dp, transRow);
     }
 
     private static void attachAmbientSetting(final SettingsPopup popup) {
@@ -722,24 +770,7 @@ public final class CrystalSoundEngine {
         if (col1.findViewWithTag(TAG_AMBIENT_SETTING) != null) return;
 
         final Context context = popup.activity;
-        final TextView ambientRow = new TextView(context);
-        ambientRow.setTag(TAG_AMBIENT_SETTING);
-        ambientRow.setId(View.generateViewId());
-        ambientRow.setFocusable(true);
-        ambientRow.setClickable(true);
-        ambientRow.setGravity(Gravity.CENTER_VERTICAL);
-        int padH = Math.round(14 * popup.dp);
-        ambientRow.setPadding(padH, 0, padH, 0);
-        ambientRow.setTextSize(13);
-        ambientRow.setTextColor(0xffffffff);
-        ambientRow.setSingleLine(true);
-        ambientRow.setEllipsize(TextUtils.TruncateAt.END);
-        ambientRow.setCompoundDrawablesRelativeWithIntrinsicBounds(
-            null, null, new TrailingChevronBadgeDrawable(popup.dp), null
-        );
-        ambientRow.setCompoundDrawablePadding(Math.round(8 * popup.dp));
-        ClearGlass.shadow(ambientRow, popup.dp);
-        ambientRow.setBackground(new ClearGlass.Plate(14 * popup.dp, popup.dp, -1));
+        final TextView ambientRow = createSettingRow(context, popup.dp, TAG_AMBIENT_SETTING);
 
         final Runnable updateAmbientLabel = new Runnable() {
             @Override
@@ -762,12 +793,7 @@ public final class CrystalSoundEngine {
             }
         });
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            Math.round(44 * popup.dp)
-        );
-        lp.topMargin = Math.round(6 * popup.dp);
-        col1.addView(ambientRow, lp);
+        addSettingRow(col1, popup.dp, ambientRow);
     }
 
     public static void showAmbientModeDialog(final SettingsPopup popup, final View anchor, final Runnable onUpdated) {
@@ -810,14 +836,25 @@ public final class CrystalSoundEngine {
                     playSelect(activity);
                     if ("preview".equals(k)) {
                         if (popup.dialog != null && popup.dialog.isShowing()) {
-                            popup.dialog.dismiss();
+                            PopupOptimizer.dismissImmediate(popup.dialog, false);
                         }
-                        sAmbientHandler.postDelayed(new Runnable() {
+                        if (sAmbientPreviewRunnable != null) {
+                            sAmbientHandler.removeCallbacks(sAmbientPreviewRunnable);
+                        }
+                        final WeakReference<Activity> previewRef = new WeakReference<>(activity);
+                        sAmbientPreviewRunnable = new Runnable() {
                             @Override
                             public void run() {
-                                enterAmbientMode(activity);
+                                if (sAmbientPreviewRunnable == this) {
+                                    sAmbientPreviewRunnable = null;
+                                }
+                                Activity target = previewRef.get();
+                                if (canEnterAmbient(target)) {
+                                    enterAmbientMode(target);
+                                }
                             }
-                        }, 180L);
+                        };
+                        sAmbientHandler.postDelayed(sAmbientPreviewRunnable, 180L);
                         return;
                     }
                     try {
@@ -979,6 +1016,7 @@ public final class CrystalSoundEngine {
         final int rowsCount = (count + cols - 1) / cols;
         final TextView[] cells = new TextView[count];
         final boolean[] focusPreviewReady = new boolean[]{false};
+        final boolean[] selectedOnce = new boolean[]{false};
         TextView initialFocus = null;
 
         int cellW = Math.round(218 * dp);
@@ -1039,16 +1077,20 @@ public final class CrystalSoundEngine {
                     initialFocus = cell;
                 }
 
+                final boolean[] armed = new boolean[]{false};
                 cell.setOnFocusChangeListener(new View.OnFocusChangeListener() {
                     @Override
                     public void onFocusChange(View v, boolean hasFocus) {
+                        if (!hasFocus && armed[0]) {
+                            armed[0] = false;
+                            v.animate().scaleX(1f).scaleY(1f).setDuration(75L).start();
+                        }
                         if (hasFocus && focusPreviewReady[0] && onFocusPreview != null) {
                             onFocusPreview.accept(key);
                         }
                     }
                 });
 
-                final boolean[] armed = new boolean[]{false};
                 cell.setOnKeyListener(new View.OnKeyListener() {
                     @Override
                     public boolean onKey(View v, int keyCode, KeyEvent event) {
@@ -1063,14 +1105,19 @@ public final class CrystalSoundEngine {
                             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                                 armed[0] = true;
                                 v.animate().scaleX(0.98f).scaleY(0.98f).setDuration(75L).start();
-                            } else if (event.getAction() == KeyEvent.ACTION_UP && armed[0] && !event.isCanceled()) {
+                            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                                boolean wasArmed = armed[0];
                                 armed[0] = false;
-                                if ("preview".equals(key)) {
-                                    PopupOptimizer.dismissImmediate(dialog, false);
-                                } else {
-                                    PopupOptimizer.dismissAnimated(dialog, false);
+                                v.animate().scaleX(1f).scaleY(1f).setDuration(75L).start();
+                                if (wasArmed && !event.isCanceled() && !selectedOnce[0] && !PopupOptimizer.isClosing(dialog)) {
+                                    selectedOnce[0] = true;
+                                    if ("preview".equals(key)) {
+                                        PopupOptimizer.dismissImmediate(dialog, false);
+                                    } else {
+                                        PopupOptimizer.dismissAnimated(dialog, false);
+                                    }
+                                    onSelect.accept(key);
                                 }
-                                onSelect.accept(key);
                             }
                             return true;
                         }
@@ -1111,6 +1158,8 @@ public final class CrystalSoundEngine {
                 cell.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
+                        if (selectedOnce[0] || PopupOptimizer.isClosing(dialog)) return;
+                        selectedOnce[0] = true;
                         if ("preview".equals(key)) {
                             PopupOptimizer.dismissImmediate(dialog, false);
                         } else {
@@ -1173,7 +1222,9 @@ public final class CrystalSoundEngine {
         final Function<String, String> labelFn,
         final Consumer<String> onChoose
     ) {
-        if (popup == null || popup.effectMenu != null || !(popup.root instanceof FrameLayout)) {
+        if (popup == null || anchor == null || popup.activity == null
+                || popup.activity.isFinishing() || popup.activity.isDestroyed()
+                || popup.effectMenu != null || !(popup.root instanceof FrameLayout)) {
             return;
         }
         final FrameLayout rootLayout = (FrameLayout) popup.root;
@@ -1190,11 +1241,6 @@ public final class CrystalSoundEngine {
         outerShell.setClipChildren(false);
         int shellPad = Math.round(5 * dp);
         outerShell.setPadding(shellPad, shellPad, shellPad, shellPad);
-        float outerCornerPx = Math.round(22 * dp);
-        GradientDrawable shellBg = new GradientDrawable();
-        shellBg.setColor(Color.TRANSPARENT);
-        shellBg.setCornerRadius(outerCornerPx);
-        outerShell.setBackground(shellBg);
 
         final LinearLayout menuBox = new LinearLayout(activity);
         menuBox.setOrientation(LinearLayout.VERTICAL);
@@ -1268,6 +1314,15 @@ public final class CrystalSoundEngine {
                 }
 
                 final boolean[] armed = new boolean[]{false};
+                cell.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                    @Override
+                    public void onFocusChange(View v, boolean hasFocus) {
+                        if (!hasFocus && armed[0]) {
+                            armed[0] = false;
+                            v.animate().scaleX(1f).scaleY(1f).setDuration(75L).start();
+                        }
+                    }
+                });
                 cell.setOnKeyListener(new View.OnKeyListener() {
                     @Override
                     public boolean onKey(View v, int keyCode, KeyEvent event) {
@@ -1281,10 +1336,14 @@ public final class CrystalSoundEngine {
                             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                                 armed[0] = true;
                                 v.animate().scaleX(0.98f).scaleY(0.98f).setDuration(75L).start();
-                            } else if (event.getAction() == KeyEvent.ACTION_UP && armed[0] && !event.isCanceled()) {
+                            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                                boolean wasArmed = armed[0];
                                 armed[0] = false;
-                                closeWallpaperListMenu(popup, anchor);
-                                onChoose.accept(key);
+                                v.animate().scaleX(1f).scaleY(1f).setDuration(75L).start();
+                                if (wasArmed && !event.isCanceled()) {
+                                    closeWallpaperListMenu(popup, anchor);
+                                    onChoose.accept(key);
+                                }
                             }
                             return true;
                         }
@@ -1509,74 +1568,6 @@ public final class CrystalSoundEngine {
         }
     }
 
-    /**
-     * Taste-Skill Section 4.B: "Button-in-Button" Trailing Icon Badge.
-     * Renders a nested circular glass wrapper with a crisp vector chevron inside.
-     */
-    private static final class TrailingChevronBadgeDrawable extends Drawable {
-        private final float dp;
-        private final int sizePx;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path chevron = new Path();
-
-        TrailingChevronBadgeDrawable(float dp) {
-            this.dp = dp;
-            this.sizePx = Math.max(16, Math.round(21 * dp));
-            this.paint.setStrokeCap(Paint.Cap.ROUND);
-            this.paint.setStrokeJoin(Paint.Join.ROUND);
-        }
-
-        @Override
-        public int getIntrinsicWidth() {
-            return sizePx;
-        }
-
-        @Override
-        public int getIntrinsicHeight() {
-            return sizePx;
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            Rect b = getBounds();
-            float cx = b.exactCenterX();
-            float cy = b.exactCenterY();
-            float r = Math.min(b.width(), b.height()) * 0.46f;
-
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0x1EFFFFFF);
-            canvas.drawCircle(cx, cy, r, paint);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(Math.max(1.0f, 1.0f * dp));
-            paint.setColor(0x38FFFFFF);
-            canvas.drawCircle(cx, cy, r, paint);
-
-            chevron.reset();
-            chevron.moveTo(cx - r * 0.16f, cy - r * 0.34f);
-            chevron.lineTo(cx + r * 0.22f, cy);
-            chevron.lineTo(cx - r * 0.16f, cy + r * 0.34f);
-            paint.setStrokeWidth(Math.max(1.3f, 1.45f * dp));
-            paint.setColor(0xEEFFFFFF);
-            canvas.drawPath(chevron, paint);
-        }
-
-        @Override
-        public void setAlpha(int alpha) {
-            paint.setAlpha(alpha);
-        }
-
-        @Override
-        public void setColorFilter(ColorFilter colorFilter) {
-            paint.setColorFilter(colorFilter);
-        }
-
-        @Override
-        public int getOpacity() {
-            return -3;
-        }
-    }
-
     public static void closeWallpaperListMenu(WallpaperPopup popup, View anchor) {
         if (popup == null) return;
         View menu = popup.effectMenu;
@@ -1609,12 +1600,20 @@ public final class CrystalSoundEngine {
     private static volatile boolean sAmbientActive = false;
     private static int sConsumeWakeKeyCode = -1;
     private static int sBurnInStep = 0;
+    private static Runnable sAmbientPreviewRunnable;
+    private static final Runnable sClearWakeKeyRunnable = new Runnable() {
+        @Override
+        public void run() {
+            sConsumeWakeKeyCode = -1;
+        }
+    };
 
     private static final Runnable sAmbientCheckRunnable = new Runnable() {
         @Override
         public void run() {
             Activity act = sAmbientActivityRef != null ? sAmbientActivityRef.get() : null;
             if (act == null || act.isFinishing() || act.isDestroyed()) return;
+            if (act instanceof MainActivity && !((MainActivity) act).started) return;
             int timeoutSec = getAmbientTimeoutSec(act);
             if (timeoutSec <= 0) return;
 
@@ -1631,7 +1630,7 @@ public final class CrystalSoundEngine {
             if (idleMs >= targetMs) {
                 if (canEnterAmbient(act)) {
                     enterAmbientMode(act);
-                } else {
+                } else if (!(act instanceof MainActivity) || ((MainActivity) act).started) {
                     sLastUserActivityMs = now;
                     sAmbientHandler.postDelayed(this, 15000L);
                 }
@@ -1708,8 +1707,57 @@ public final class CrystalSoundEngine {
         return vi ? ("Sau " + min + " phút") : ("After " + min + " min");
     }
 
+    public static void stopAmbient(Activity activity) {
+        Activity current = sAmbientActivityRef != null ? sAmbientActivityRef.get() : null;
+        if (activity != null && current != null && current != activity) {
+            return;
+        }
+        sAmbientHandler.removeCallbacks(sAmbientCheckRunnable);
+        sAmbientHandler.removeCallbacks(sAmbientRotateRunnable);
+        sAmbientHandler.removeCallbacks(sClearWakeKeyRunnable);
+        if (sAmbientPreviewRunnable != null) {
+            sAmbientHandler.removeCallbacks(sAmbientPreviewRunnable);
+            sAmbientPreviewRunnable = null;
+        }
+        sConsumeWakeKeyCode = -1;
+        boolean wasActive = sAmbientActive;
+        sAmbientActive = false;
+        Activity target = activity != null ? activity : current;
+        if (wasActive && target != null) {
+            if (target instanceof MainActivity && !target.isDestroyed()) {
+                MainActivity main = (MainActivity) target;
+                if (main.grid != null) {
+                    main.grid.animate().cancel();
+                    main.grid.setAlpha(1f);
+                }
+                if (main.glass != null) {
+                    boolean showFocus = main.grid != null && main.grid.hasFocus() && main.glassShown;
+                    main.glass.animate().cancel();
+                    main.glass.setVisibility(View.VISIBLE);
+                    main.glass.setAlpha(showFocus ? 1f : 0f);
+                }
+                if (main.root != null) {
+                    View clockPill = main.root.findViewWithTag("clock_pill_dock");
+                    if (clockPill != null) {
+                        clockPill.animate().cancel();
+                        clockPill.setAlpha(1f);
+                    }
+                    View hud = main.root.findViewWithTag(TAG_AMBIENT_HUD);
+                    if (hud != null) {
+                        hud.animate().cancel();
+                        main.root.removeView(hud);
+                    }
+                }
+            }
+            DockStats.setAmbient(target, false);
+        }
+        if (activity == null || current == activity) {
+            sAmbientActivityRef = null;
+        }
+    }
+
     public static void scheduleAmbientCheck(Activity activity) {
-        if (activity == null) return;
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         sAmbientActivityRef = new WeakReference<>(activity);
         sLastUserActivityMs = SystemClock.uptimeMillis();
         sAmbientHandler.removeCallbacks(sAmbientCheckRunnable);
@@ -1749,16 +1797,23 @@ public final class CrystalSoundEngine {
         if (sAmbientActive) {
             if (action == KeyEvent.ACTION_DOWN) {
                 sConsumeWakeKeyCode = keyCode;
+                sAmbientHandler.removeCallbacks(sClearWakeKeyRunnable);
+                sAmbientHandler.postDelayed(sClearWakeKeyRunnable, 1500L);
                 exitAmbientMode(activity, true);
             }
             return true;
         }
 
-        if (sConsumeWakeKeyCode != -1 && keyCode == sConsumeWakeKeyCode) {
-            if (action == KeyEvent.ACTION_UP) {
-                sConsumeWakeKeyCode = -1;
+        if (sConsumeWakeKeyCode != -1) {
+            if (keyCode == sConsumeWakeKeyCode) {
+                if (action == KeyEvent.ACTION_UP || event.isCanceled()) {
+                    sConsumeWakeKeyCode = -1;
+                    sAmbientHandler.removeCallbacks(sClearWakeKeyRunnable);
+                }
+                return true;
             }
-            return true;
+            sConsumeWakeKeyCode = -1;
+            sAmbientHandler.removeCallbacks(sClearWakeKeyRunnable);
         }
 
         if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
@@ -1813,11 +1868,6 @@ public final class CrystalSoundEngine {
         hudOuter.setTag(TAG_AMBIENT_HUD);
         int shellPad = Math.round(5 * dp);
         hudOuter.setPadding(shellPad, shellPad, shellPad, shellPad);
-        float outerRadiusPx = Math.round(24 * dp);
-        GradientDrawable outerBg = new GradientDrawable();
-        outerBg.setColor(0x00FFFFFF);
-        outerBg.setCornerRadius(outerRadiusPx);
-        hudOuter.setBackground(outerBg);
 
         final LinearLayout hudCard = new LinearLayout(activity);
         hudCard.setOrientation(LinearLayout.VERTICAL);
@@ -2445,8 +2495,18 @@ public final class CrystalSoundEngine {
             offset += 2;
         }
 
-        try (FileOutputStream fos = new FileOutputStream(file)) {
-            fos.write(buf);
+        File tmp = new File(file.getPath() + ".tmp");
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(buf);
+            }
+            if (!tmp.renameTo(file) && !(file.exists() && file.delete() && tmp.renameTo(file))) {
+                throw new IOException("rename " + file);
+            }
+        } catch (IOException | RuntimeException e) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw e;
         }
     }
 
@@ -2519,6 +2579,10 @@ public final class CrystalSoundEngine {
 
         @Override
         public boolean dispatchTouchEvent(MotionEvent event) {
+            Dialog dialog = dialogRef.get();
+            if (dialog != null && PopupOptimizer.isClosing(dialog)) {
+                return true;
+            }
             return delegate.dispatchTouchEvent(event);
         }
 

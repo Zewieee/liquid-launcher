@@ -14,19 +14,18 @@ public final class Catalog {
     private static final Map<String,Entry> ENTRIES=new HashMap<>();
     private static final ConcurrentHashMap<String,Long> EVENTS=new ConcurrentHashMap<>();
     private static final AtomicLong SERIAL=new AtomicLong(),RESET=new AtomicLong();
-    private static int fullQueries,scopedQueries;
     private static int imageSequence;
-    private static Set<String> lastScoped=Collections.emptySet();
     private static final class Entry {List<ResolveInfo> rows;Map<String,Long> seen;int sequence;long reset;}
     private Catalog(){}
     public static void changed(Intent intent){
+        if(intent==null)return;
         String action=intent.getAction();
         if(Intent.ACTION_PACKAGE_REMOVED.equals(action)&&intent.getBooleanExtra(Intent.EXTRA_REPLACING,false))return;
         if(intent.getData()==null)return;
         String pkg=intent.getData().getSchemeSpecificPart();
         touch(pkg);
     }
-    public static void touch(String pkg){
+    public static synchronized void touch(String pkg){
         if(pkg==null||pkg.isEmpty())return;
         ImageCache.invalidate(pkg);
         if(EVENTS.size()>256){EVENTS.clear();RESET.incrementAndGet();}
@@ -48,14 +47,12 @@ public final class Catalog {
         }
         if(old!=null)for(Map.Entry<String,Long> event:seen.entrySet())if(!event.getValue().equals(old.seen.get(event.getKey())))changed.add(event.getKey());
         long reset=RESET.get();List<ResolveInfo> rows;
-        lastScoped=Collections.emptySet();
-        if(old==null || old.reset!=reset || changed.size()>8){rows=pm.queryIntentActivities(intent,flags);fullQueries++;}
+        if(old==null || old.reset!=reset || changed.size()>8){rows=pm.queryIntentActivities(intent,flags);}
         else {
             rows=new ArrayList<>(old.rows);
             if(!changed.isEmpty()){
                 rows.removeIf(row->row.activityInfo!=null&&changed.contains(row.activityInfo.packageName));
-                for(String pkg:changed){rows.addAll(pm.queryIntentActivities(new Intent(intent).setPackage(pkg),flags));scopedQueries++;}
-                lastScoped=new HashSet<>(changed);
+                for(String pkg:changed){rows.addAll(pm.queryIntentActivities(new Intent(intent).setPackage(pkg),flags));}
             }
         }
         if(ENTRIES.size()>6)ENTRIES.clear();

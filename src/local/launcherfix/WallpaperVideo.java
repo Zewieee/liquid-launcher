@@ -232,8 +232,16 @@ public final class WallpaperVideo {
         int height = Math.max(1, Math.round(primary.height * scale));
         if (output != 0 && width == outputWidth && height == outputHeight) return;
         int[] names = new int[1];
-        if (output == 0) { GLES20.glGenTextures(1, names, 0); output = names[0]; }
-        if (framebuffer == 0) { GLES20.glGenFramebuffers(1, names, 0); framebuffer = names[0]; }
+        if (output == 0) {
+            GLES20.glGenTextures(1, names, 0);
+            output = names[0];
+            if (output == 0) throw new IllegalStateException("Cannot allocate video output texture");
+        }
+        if (framebuffer == 0) {
+            GLES20.glGenFramebuffers(1, names, 0);
+            framebuffer = names[0];
+            if (framebuffer == 0) throw new IllegalStateException("Cannot allocate video framebuffer");
+        }
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, output);
         textureParameters(GLES20.GL_TEXTURE_2D);
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
@@ -366,6 +374,7 @@ public final class WallpaperVideo {
                 int[] names = new int[1];
                 GLES20.glGenTextures(1, names, 0);
                 oes = names[0];
+                if (oes == 0) throw new IllegalStateException("Cannot allocate external video texture");
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes);
                 textureParameters(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
                 input = new SurfaceTexture(oes);
@@ -416,6 +425,7 @@ public final class WallpaperVideo {
                         mp.setLooping(true);
                         if (position > 0 && length > position) {
                             mp.setOnSeekCompleteListener(seeked -> {
+                                seeked.setOnSeekCompleteListener(null);
                                 if (!closed && player == seeked) startPlayback(false);
                             });
                             mp.seekTo(position);

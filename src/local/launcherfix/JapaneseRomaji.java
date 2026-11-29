@@ -73,7 +73,12 @@ final class JapaneseRomaji {
         return false;
     }
     private static boolean hasHan(String value) {
-        for (int i=0; i<value.length(); i++) if (Character.UnicodeScript.of(value.charAt(i)) == Character.UnicodeScript.HAN) return true;
+        if (value == null) return false;
+        for (int i=0; i<value.length(); ) {
+            int cp=value.codePointAt(i);
+            if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) return true;
+            i+=Character.charCount(cp);
+        }
         return false;
     }
     private static boolean endsWithSokuon(String value) {
@@ -90,54 +95,82 @@ final class JapaneseRomaji {
             if (words==null || text.isEmpty() || boundaries==null) return null;
             Lyrics.Word[] mapped=new Lyrics.Word[words.length];
             for (int i=0;i<words.length;i++) {
-                Lyrics.Word word=words[i]; int from=boundaries[word.from],to=boundaries[word.to];
+                Lyrics.Word word=words[i];
+                if (word.from<0 || word.to>=boundaries.length || word.from>word.to) return null;
+                int from=boundaries[word.from],to=boundaries[word.to];
                 if (from<0 || to<=from || to>text.length()) return null;
                 mapped[i]=new Lyrics.Word(from,to,word.start,word.end);
             }
             return mapped;
         }
     }
-    static String alias(Tokenizer tokenizer,String original) { return line(tokenizer,original,true).text; }
+    static String alias(Tokenizer tokenizer,String original) { return line(tokenizer,original,true,false).text; }
     private static Reading line(Tokenizer tokenizer,String original,boolean strictAllKanji) {
-        if (!hasKana(original) && !hasHan(original)) return new Reading("",null,null);
+        return line(tokenizer,original,strictAllKanji,true);
+    }
+    private static Reading line(Tokenizer tokenizer,String original,boolean strictAllKanji,boolean withRubies) {
+        if (original == null || (!hasKana(original) && !hasHan(original))) return new Reading("",null,null);
         java.util.List<Token> tokens;
         synchronized (tokenizer) {
             tokens=tokenizer.tokenize(original);
         }
-        Lyrics.Ruby[] rubies=buildRubies(tokens,original);
+        Lyrics.Ruby[] rubies=withRubies ? buildRubies(tokens,original) : null;
         int[] boundaries=new int[original.length()+1]; java.util.Arrays.fill(boundaries,-1);
         StringBuilder result=new StringBuilder();
         boolean skippedKanji=false;
         for (Token token:tokens) {
             String surface=token.getSurface(), reading=token.getReading();
+            if (surface == null) continue;
             if (surface.indexOf('\n') >= 0) { result.append('\n'); continue; }
             int originalStart=token.getPosition(),originalEnd=originalStart+surface.length();
+            boolean validStart=originalStart>=0 && originalStart<=original.length();
+            boolean validEnd=originalEnd>=0 && originalEnd<=original.length();
             if (reading == null || reading.equals("*")) {
                 if (hasHan(surface)) {
                     if (strictAllKanji) return new Reading("",null,rubies);
                     skippedKanji=true;
-                    if (originalStart>=0 && originalStart<=original.length()) boundaries[originalStart]=result.length();
-                    if (originalEnd>=0 && originalEnd<=original.length()) boundaries[originalEnd]=result.length();
+                    if (validStart) boundaries[originalStart]=result.length();
+                    if (validEnd) boundaries[originalEnd]=result.length();
                     continue;
                 }
                 reading=surface;
             }
-            if (token.getPartOfSpeechLevel1().equals("助詞")) {
+            String pos1=token.getPartOfSpeechLevel1();
+            String pos2=token.getPartOfSpeechLevel2();
+            String conj=token.getConjugationType();
+            if ("助詞".equals(pos1)) {
                 if (surface.equals("は")) reading="ワ";
                 else if (surface.equals("へ")) reading="エ";
                 else if (surface.equals("を")) reading="オ";
             }
             String word=kana(reading).trim();
-            if (word.isEmpty()) { boundaries[originalStart]=result.length(); boundaries[originalEnd]=result.length(); continue; }
-            boolean punctuation=token.getPartOfSpeechLevel1().equals("記号");
-            boolean attach=token.getPartOfSpeechLevel1().equals("助動詞") || token.getPartOfSpeechLevel2().equals("接尾")
-                || token.getPartOfSpeechLevel2().equals("接続助詞") || token.getPartOfSpeechLevel2().equals("非自立");
-            if (token.getConjugationType().equals("特殊・デス") || token.getConjugationType().equals("特殊・ダ")) attach=false;
+            if (word.isEmpty()) {
+                if (validStart) boundaries[originalStart]=result.length();
+                if (validEnd) boundaries[originalEnd]=result.length();
+                continue;
+            }
+            boolean punctuation="記号".equals(pos1);
+            boolean attach="助動詞".equals(pos1) || "接尾".equals(pos2)
+                || "接続助詞".equals(pos2) || "非自立".equals(pos2);
+            if ("特殊・デス".equals(conj) || "特殊・ダ".equals(conj)) attach=false;
             if (result.length()>0 && !punctuation && !attach && result.charAt(result.length()-1)!='\n') result.append(' ');
-            boundaries[originalStart]=result.length();
-            result.append(word); boundaries[originalEnd]=result.length();
+            if (validStart) boundaries[originalStart]=result.length();
+            result.append(word);
+            if (validEnd) boundaries[originalEnd]=result.length();
         }
-        return new Reading(result.toString().trim(),skippedKanji ? null : boundaries,rubies);
+        String raw=result.toString();
+        int leadTrim=0;
+        while (leadTrim<raw.length() && raw.charAt(leadTrim)<=' ') leadTrim++;
+        int endTrim=raw.length();
+        while (endTrim>leadTrim && raw.charAt(endTrim-1)<=' ') endTrim--;
+        String trimmed=raw.substring(leadTrim,endTrim);
+        if (!skippedKanji && (leadTrim>0 || endTrim<raw.length())) {
+            int maxLen=trimmed.length();
+            for (int i=0;i<boundaries.length;i++) {
+                if (boundaries[i]>=0) boundaries[i]=Math.max(0,Math.min(maxLen,boundaries[i]-leadTrim));
+            }
+        }
+        return new Reading(trimmed,skippedKanji ? null : boundaries,rubies);
     }
     private static Lyrics.Ruby[] buildRubies(java.util.List<Token> tokens,String original) {
         int n=tokens.size();
@@ -146,7 +179,7 @@ final class JapaneseRomaji {
         for (int i=0;i<n;i++) {
             Token token=tokens.get(i);
             String surface=token.getSurface(), reading=token.getReading();
-            if (surface.indexOf('\n') >= 0 || (!hasKana(surface) && !hasHan(surface))) {
+            if (surface == null || surface.indexOf('\n') >= 0 || (!hasKana(surface) && !hasHan(surface))) {
                 words[i]="";
                 continue;
             }
@@ -166,7 +199,7 @@ final class JapaneseRomaji {
             String next=words[i+1];
             if (next.isEmpty()) continue;
             char c=next.charAt(0);
-            if ("aeioun".indexOf(c) < 0) words[i]=words[i]+(next.startsWith("ch") ? 't' : c);
+            if (c >= 'a' && c <= 'z' && "aeioun".indexOf(c) < 0) words[i]=words[i]+(next.startsWith("ch") ? 't' : c);
         }
         java.util.ArrayList<Lyrics.Ruby> list=new java.util.ArrayList<>(n);
         boolean anyRomaji=false;
@@ -174,6 +207,7 @@ final class JapaneseRomaji {
         for (int i=0;i<n;i++) {
             Token token=tokens.get(i);
             String surface=token.getSurface();
+            if (surface == null) continue;
             int start=Math.max(cursor,Math.min(original.length(),token.getPosition()));
             int end=Math.max(start,Math.min(original.length(),start+surface.length()));
             if (start>cursor) appendRuby(list,cursor,start,original.substring(cursor,start),"");
@@ -202,6 +236,7 @@ final class JapaneseRomaji {
         }
     }
     static String kana(String text) {
+        if (text == null || text.isEmpty()) return "";
         text=Normalizer.normalize(text,Normalizer.Form.NFKC);
         StringBuilder normalized=new StringBuilder(text.length());
         for (int i=0; i<text.length(); i++) {
@@ -219,7 +254,12 @@ final class JapaneseRomaji {
             if (i+1<text.length()) word=KANA.get(text.substring(i,i+2));
             if (word != null) i++; else word=KANA.get(text.substring(i,i+1));
             if (word == null) word=String.valueOf(c);
-            if (doubled && word.length()>0 && "aeioun".indexOf(word.charAt(0))<0) result.append(word.startsWith("ch") ? 't' : word.charAt(0));
+            if (doubled && word.length()>0) {
+                char first=word.charAt(0);
+                if (first >= 'a' && first <= 'z' && "aeioun".indexOf(first)<0) {
+                    result.append(word.startsWith("ch") ? 't' : first);
+                }
+            }
             doubled=false; result.append(word);
             if (c=='ん' && i+1<text.length() && "あいうえおやゆよ".indexOf(text.charAt(i+1))>=0) result.append('\'');
         }

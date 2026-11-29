@@ -36,10 +36,14 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class TileLoader {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ThreadPoolExecutor WORKER = new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,
-        new LinkedBlockingQueue<Runnable>(), task -> new Thread(() -> {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            task.run();
-        },"launcher-app-loader"));
+        new LinkedBlockingQueue<Runnable>(), task -> {
+            Thread t = new Thread(() -> {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                task.run();
+            },"launcher-app-loader");
+            t.setDaemon(true);
+            return t;
+        });
     private static final ThreadLocal<Request> CURRENT = new ThreadLocal<>();
     private static final AtomicLong SKY_SERIAL = new AtomicLong();
     private static volatile WeakReference<MainActivity> ACTIVE;
@@ -50,8 +54,6 @@ public final class TileLoader {
         volatile long generation;
         long focusSerial, requestFocusSerial, skySerial = SKY_SERIAL.get();
         boolean running, pending, refocus, animate, alive=true, readyBeforeLoad;
-        int completed, discarded;
-        String lastWorkerName;
         Future<?> future;
     }
     private static final class Request {
@@ -129,6 +131,7 @@ public final class TileLoader {
     }
     public static void onResume(MainActivity a) {
         mainOnly();
+        FontImport.onResume();
         MemoryTrimmer.onResume(a);
         ControlPanelHelper.ensureClockPillVisible(a);
         DockStats.onResume(a);
@@ -176,6 +179,7 @@ public final class TileLoader {
                 s.requestFocusSerial=s.focusSerial;
             }
             if(stale||skyChanged)request(a,s.refocus,s.animate);
+            else if(s.pending&&!s.running)start(a,s);
             return;
         }
         if(stale) {
@@ -243,37 +247,42 @@ public final class TileLoader {
         if(!s.alive||!s.pending||!a.started)return;
         final Request request;
         try {request=new Request(a,s);}
-        catch(RuntimeException|LinkageError|OutOfMemoryError error) {
+        catch(Throwable error) {
             s.pending=false; a.tileRefresh.stale=true;
             Log.e("TvHome.AsyncApps","Cannot snapshot app load",error);return;
         }
         s.pending=false; s.running=true; s.readyBeforeLoad=a.tilesReady; a.tilesReady=false;
-        s.future=WORKER.submit(() -> {
-            Object[] result=null; Throwable failure=null; int sequence=request.sequence;
-            s.lastWorkerName=Thread.currentThread().getName();
-            try {
-                if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
-                if(request.generation!=s.generation)throw new java.util.concurrent.CancellationException();
-                // Sample before enumeration, so changes during the build remain visible to the next refresh.
-                ChangedPackages changed=a.getPackageManager().getChangedPackages(sequence);
-                if(changed!=null)sequence=changed.getSequenceNumber();
-                CURRENT.set(request);
-                result=a.buildTilesOffThread(request.adapter);
-            } catch(RuntimeException|LinkageError|OutOfMemoryError error) {failure=error;}
-            finally {CURRENT.remove();}
-            final Object[] built=result; final Throwable error=failure; final int observed=sequence;
-            MAIN.post(() -> complete(a,s,request,built,observed,error));
-        });
+        try {
+            s.future=WORKER.submit(() -> {
+                Object[] result=null; Throwable failure=null; int sequence=request.sequence;
+                try {
+                    if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
+                    if(request.generation!=s.generation)throw new java.util.concurrent.CancellationException();
+                    // Sample before enumeration, so changes during the build remain visible to the next refresh.
+                    ChangedPackages changed=a.getPackageManager().getChangedPackages(sequence);
+                    if(changed!=null)sequence=changed.getSequenceNumber();
+                    CURRENT.set(request);
+                    result=a.buildTilesOffThread(request.adapter);
+                } catch(Throwable error) {failure=error;}
+                finally {CURRENT.remove();}
+                final Object[] built=result; final Throwable error=failure; final int observed=sequence;
+                MAIN.post(() -> complete(a,s,request,built,observed,error));
+            });
+        } catch(Throwable submitError) {
+            s.running=false; s.future=null; a.tilesReady=s.readyBeforeLoad; a.tileRefresh.stale=true;
+            Log.e("TvHome.AsyncApps","Cannot submit app load",submitError);
+        }
     }
     private static void complete(MainActivity a,State s,Request request,Object[] data,int sequence,Throwable error) {
         mainOnly(); s.running=false; s.future=null;
-        if(!s.alive||a.isDestroyed()||a.isFinishing()) {s.discarded++;return;}
-        if(request.generation!=s.generation) {s.discarded++;if(s.pending)start(a,s);return;}
-        if(!a.started) {s.discarded++;a.tileRefresh.stale=true;a.tilesReady=s.readyBeforeLoad;return;}
-        if(error!=null) {
+        if(!s.alive||a.isDestroyed()||a.isFinishing()) return;
+        if(request.generation!=s.generation) {if(s.pending)start(a,s);return;}
+        if(!a.started) {a.tileRefresh.stale=true;a.tilesReady=s.readyBeforeLoad;return;}
+        if(error!=null || data==null || data.length<2 || !(data[0] instanceof List) || !(data[1] instanceof List)) {
             a.tilesReady=s.readyBeforeLoad; a.tileRefresh.stale=true;
             Log.e("TvHome.AsyncApps","App load failed; retaining previous list",error);return;
         }
+        List loadedItems=(List)data[0];
         String key=MainActivity.lastFocusedKey; int position=MainActivity.lastFocused;
         a.libraryFocusPending=false;
         if (AppLibraryBridge.launchedFromLibrary || (key != null && key.contains("btnLibrary"))) {
@@ -281,15 +290,13 @@ public final class TileLoader {
             key = null;
             position = 0;
         }
-        if (position < 0 || (request.adapter != null && request.adapter.items != null && position >= request.adapter.items.size())) {
+        if (position < 0 || position >= loadedItems.size()) {
             position = 0;
-            key = null;
         }
         boolean refocus=request.refocus && request.focusSerial==s.focusSerial;
-        a.applyLoadedTiles(request.adapter,(List)data[0],(List)data[1],sequence);
+        a.applyLoadedTiles(request.adapter,loadedItems,(List)data[1],sequence);
         MainActivity.lastFocusedKey=key; MainActivity.lastFocused=position;
         a.libraryFocusPending=false;
-        s.completed++;
         // Reuse the existing main-thread focus/animation/prompt path with loading disabled.
         a.reloadApps(refocus,false,request.animate);
     }
@@ -302,6 +309,7 @@ public final class TileLoader {
         // Its generation is invalid, so it can finish without touching live adapter data.
     }
     public static void stopped(MainActivity a) {
+        CrystalSoundEngine.stopAmbient(a);
         WallpaperCollectionHelper.cancelActions(a);
         mainOnly();State s=(State)a.tileLoadState;
         if(s!=null && (s.running||s.pending)) {cancel(a);a.tileRefresh.stale=true;}
