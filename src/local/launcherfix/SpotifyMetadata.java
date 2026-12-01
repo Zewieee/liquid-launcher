@@ -237,6 +237,7 @@ final class SpotifyMetadata {
     private final Listener listener;
     private final Runnable poll = this::read;
     private final Runnable onHubChanged;
+    private final Runnable onBridgeConnected;
     private final LinkedHashSet<Object> activeOwners = new LinkedHashSet<>();
     private volatile boolean running;
     private volatile boolean closed;
@@ -307,6 +308,12 @@ final class SpotifyMetadata {
             main.removeCallbacks(poll);
             if(running && !closed) read();
         };
+        this.onBridgeConnected = () -> main.post(() -> {
+            if (running && !closed) {
+                main.removeCallbacks(poll);
+                read();
+            }
+        });
         hub = DirectHub.obtain(context);
         system = hub.system;
         direct = hub.direct;
@@ -319,7 +326,9 @@ final class SpotifyMetadata {
         if (closed) return;
         activeOwners.add(owner != null ? owner : this);
         if (running) return;
-        running = true; generation++; main.post(poll);
+        running = true; generation++;
+        SpotifyBridgeProvider.addConnectListener(onBridgeConnected);
+        main.post(poll);
     }
     void stop(Object owner) {
         activeOwners.remove(owner != null ? owner : this);
@@ -329,6 +338,7 @@ final class SpotifyMetadata {
     void stopAll() {
         activeOwners.clear();
         running = false; generation++; main.removeCallbacks(poll);
+        SpotifyBridgeProvider.removeConnectListener(onBridgeConnected);
         hub.release(onHubChanged);
     }
     void close() { if (closed) return; closed = true; stopAll(); artwork = null; }

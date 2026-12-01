@@ -2,6 +2,17 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.154] - 2026-12-01
+
+### Fix PTY `SIGHUP` Bridge Death, Verify `alwaysAllow` Persistence & 0ms Bridge Wakeup
+- **Detached `setsid` Launch & Real Readiness Verification (`LocalBridgeAutoStart`):**
+  - Fixed the ADB v1 `shell:` PTY race where closing the socket immediately after `nohup ... &` sent `SIGHUP` to the child process group before `app_process` booted ART (leaving a 0-byte log and dead bridge). Now detaches cleanly with `trap '' HUP` + `setsid`, waits inside the shell until both `SPOTIFY_BRIDGE_READY` and `pidof liquid_spotify_bridge` are live (`BRIDGE_READY` vs `BRIDGE_FAILED`), and verifies `SpotifyBridgeProvider.isConnected()` before reporting success.
+  - Added non-interactive 2nd-connection `probeAlwaysAllow()` verification (`AUTH_SIGNATURE` only, zero 2nd dialog) returning `STATUS_STARTED_ONCE` when the user approved USB debugging without checking `"Always allow"`, plus fast boot-window retry backoff (`4s -> 12s -> 30s`).
+- **Instant Wakeup & Persistence Pill (`SpotifyBridgeProvider`, `SpotifyMetadata`, `MiniPlayer`):**
+  - Added `CopyOnWriteArrayList` connect listeners on `SpotifyBridgeProvider` so `SpotifyMetadata` refreshes Dock & Music Player in `0 ms` on bridge attach.
+  - Added `MiniPlayer.bridgeButtonMode(connected, authorized)`: displays `"Auto on boot"` / `"Lưu tự bật"` when connected without verified persistent approval (allowing 1-time `"Always allow"` setup prior to reboot) and hides cleanly once both connected and authorized.
+- **Verification:** Added `Fix154Check` (`26` cases, including a real loopback TCP `MockAdbd` server covering 5 E2E scenarios) — **36/36** default ART suites (**7,092** assertions) + `LiveMediaCheck` (**24**) = **7,116** assertions passing.
+
 ## [3.3-fix.153] - 2026-11-29
 
 ### Self-Healing Local ADB Loopback Auto-Bridge & Cover Art URI Support

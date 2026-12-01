@@ -54,7 +54,15 @@ import java.util.ArrayList;
 public final class MiniPlayer {
     public static final String TAG = "dock_mini_player";
     static final int ARTWORK_DECODE_CAP = 768;
+    static final int BRIDGE_BTN_HIDDEN = 0;
+    static final int BRIDGE_BTN_ENABLE = 1;
+    static final int BRIDGE_BTN_PERSIST = 2;
     private static final long HUD_IDLE_MS = 5000L;
+
+    static int bridgeButtonMode(boolean bridgeConnected, boolean authorized) {
+        if (!bridgeConnected) return BRIDGE_BTN_ENABLE;
+        return authorized ? BRIDGE_BTN_HIDDEN : BRIDGE_BTN_PERSIST;
+    }
     private static final Interpolator ENTRANCE_EASE = new PathInterpolator(0.20f, 0.92f, 0.28f, 1.0f);
     private static final Interpolator EXIT_EASE = new PathInterpolator(0.32f, 0.0f, 0.60f, 1.0f);
     private static final Interpolator HUD_WAKE_EASE = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
@@ -490,7 +498,7 @@ public final class MiniPlayer {
                 this::enableAutoBridge);
             bridgeButton.setTextSize(9.5f);
             bridgeButton.setPadding(px(9), 0, px(9), 0);
-            bridgeButton.setVisibility(SpotifyBridgeProvider.isConnected() ? View.GONE : View.VISIBLE);
+            syncBridgeButton();
             LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(-2, px(24));
             brLp.setMarginStart(px(6));
             creditRow.addView(bridgeButton, brLp);
@@ -561,9 +569,7 @@ public final class MiniPlayer {
             if (!showSpotifyAccess && spotifyAccess.hasFocus()) play.requestFocus();
             spotifyAccess.setVisibility(showSpotifyAccess ? View.VISIBLE : View.GONE);
 
-            boolean showBridge = !SpotifyBridgeProvider.isConnected();
-            if (!showBridge && bridgeButton.hasFocus()) play.requestFocus();
-            bridgeButton.setVisibility(showBridge ? View.VISIBLE : View.GONE);
+            syncBridgeButton();
             for (View control : mediaButtons) {
                 int key = Integer.parseInt(control.getTag().toString().substring("music_control_".length()));
                 control.setAlpha(currentMedia != null && MediaSources.supports(response.actions, key, state.playing()) ? 1f : .35f);
@@ -813,6 +819,18 @@ public final class MiniPlayer {
             if (bridgeButton.getVisibility() == View.VISIBLE) bridgeButton.setNextFocusUpId(lyricFind.getId());
         }
 
+        void syncBridgeButton() {
+            int mode = bridgeButtonMode(SpotifyBridgeProvider.isConnected(), LocalBridgeAutoStart.isAuthorized(owner));
+            boolean show = mode != BRIDGE_BTN_HIDDEN;
+            if (!show && bridgeButton.hasFocus()) play.requestFocus();
+            bridgeButton.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (mode == BRIDGE_BTN_PERSIST) {
+                bridgeButton.setText(vi ? "Lưu tự bật" : "Auto on boot");
+            } else if (mode == BRIDGE_BTN_ENABLE) {
+                bridgeButton.setText(vi ? "Bật cầu nối" : "Enable bridge");
+            }
+        }
+
         void enableAutoBridge() {
             if (closed || closing) return;
             wakeHud(false);
@@ -822,29 +840,31 @@ public final class MiniPlayer {
                 if (status == LocalBridgeAutoStart.STATUS_WAITING_APPROVAL) {
                     bridgeButton.setText(vi ? "Duyệt trên TV…" : "Approve on TV…");
                     Toast.makeText(owner, vi
-                        ? "Chọn 'Luôn cho phép' rồi bấm OK trên hộp thoại TV"
-                        : "Select 'Always allow' then OK on the TV dialog", Toast.LENGTH_LONG).show();
+                        ? "Tích ô 'Luôn cho phép' rồi bấm OK trên hộp thoại TV"
+                        : "Check 'Always allow' then press OK on the TV dialog", Toast.LENGTH_LONG).show();
                     return;
                 }
-                bridgeButton.setText(vi ? "Bật cầu nối" : "Enable bridge");
+                syncBridgeButton();
+                wireFocus();
                 if (status == LocalBridgeAutoStart.STATUS_STARTED) {
                     Toast.makeText(owner, vi
-                        ? "Đã bật tự động kết nối ứng dụng nhạc"
-                        : "Auto music bridge enabled", Toast.LENGTH_SHORT).show();
-                    clock.postDelayed(() -> {
-                        if (!closed && !closing && metadata != null) metadata.select("");
-                    }, 700L);
-                    clock.postDelayed(() -> {
-                        if (!closed && !closing && metadata != null) metadata.select("");
-                    }, 1800L);
+                        ? "Đã bật cầu nối tự động (tự chạy lại sau tắt/mở TV)"
+                        : "Auto music bridge saved for future TV reboots", Toast.LENGTH_SHORT).show();
+                    if (metadata != null) metadata.select("");
+                } else if (status == LocalBridgeAutoStart.STATUS_STARTED_ONCE) {
+                    Toast.makeText(owner, vi
+                        ? "Đã bật phiên này — bấm 'Lưu tự bật' và tích ô 'Luôn cho phép' để tự chạy sau tắt/mở TV"
+                        : "Enabled for this session — tap 'Auto on boot' and check 'Always allow' for reboots",
+                        Toast.LENGTH_LONG).show();
+                    if (metadata != null) metadata.select("");
                 } else if (status == LocalBridgeAutoStart.STATUS_UNAVAILABLE) {
                     Toast.makeText(owner, vi
                         ? "Bật Gỡ lỗi USB / ADB trong Cài đặt nhà phát triển TV"
                         : "Enable USB / ADB debugging in TV Developer options", Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(owner, vi
-                        ? "Chưa được cấp quyền ADB trên TV, thử lại"
-                        : "TV ADB authorization not granted; try again", Toast.LENGTH_SHORT).show();
+                        ? "Chưa khởi chạy được cầu nối ADB trên TV, thử lại"
+                        : "Could not start TV ADB bridge; try again", Toast.LENGTH_LONG).show();
                 }
             });
         }

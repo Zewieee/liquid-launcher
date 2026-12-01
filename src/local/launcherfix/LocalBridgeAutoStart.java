@@ -69,6 +69,7 @@ final class LocalBridgeAutoStart {
     static final int STATUS_UNAVAILABLE = 3;
     static final int STATUS_NEEDS_APPROVAL = 4;
     static final int STATUS_FAILED = 5;
+    static final int STATUS_STARTED_ONCE = 6;
 
     static final int ANDROID_PUBKEY_MODULUS_SIZE = 256; // 2048-bit RSA
     static final int ANDROID_PUBKEY_MODULUS_WORDS = ANDROID_PUBKEY_MODULUS_SIZE / 4; // 64
@@ -89,8 +90,10 @@ final class LocalBridgeAutoStart {
 
     private static final int CONNECT_TIMEOUT_MS = 1500;
     private static final int HANDSHAKE_TIMEOUT_MS = 4000;
+    private static final int PROBE_TIMEOUT_MS = 2500;
     private static final int APPROVAL_TIMEOUT_MS = 45_000;
-    private static final int SHELL_TIMEOUT_MS = 5000;
+    private static final int SHELL_TIMEOUT_MS = 9000;
+    private static final long BOOT_WINDOW_MS = 90_000L;
 
     interface Listener {
         void onStatus(int status);
@@ -161,6 +164,15 @@ final class LocalBridgeAutoStart {
     }
 
     static long computeRetryDelayMs(int failures) {
+        return computeRetryDelayMs(failures, false);
+    }
+
+    static long computeRetryDelayMs(int failures, boolean bootWindow) {
+        if (bootWindow) {
+            if (failures <= 1) return 4_000L;
+            if (failures == 2) return 12_000L;
+            return 30_000L;
+        }
         if (failures <= 1) return 30_000L;
         if (failures == 2) return 120_000L;
         return 600_000L;
@@ -181,7 +193,7 @@ final class LocalBridgeAutoStart {
             try {
                 if (SpotifyBridgeProvider.isConnected()) return;
                 int status = connectAndLaunch(app, false, null);
-                if (status == STATUS_STARTED) {
+                if (status == STATUS_STARTED || status == STATUS_STARTED_ONCE) {
                     consecutiveFailures = 0;
                     nextAutoAttemptAt = SystemClock.elapsedRealtime() + 8_000L;
                     if (onLaunched != null) postMain(onLaunched);
@@ -191,7 +203,8 @@ final class LocalBridgeAutoStart {
                         setAuthorized(app, false);
                     }
                     int count = ++consecutiveFailures;
-                    nextAutoAttemptAt = SystemClock.elapsedRealtime() + computeRetryDelayMs(count);
+                    boolean bootWindow = SystemClock.elapsedRealtime() < BOOT_WINDOW_MS;
+                    nextAutoAttemptAt = SystemClock.elapsedRealtime() + computeRetryDelayMs(count, bootWindow);
                 }
             } finally {
                 IN_FLIGHT.set(false);
@@ -208,7 +221,7 @@ final class LocalBridgeAutoStart {
             return;
         }
         final Context app = context.getApplicationContext();
-        if (SpotifyBridgeProvider.isConnected()) {
+        if (SpotifyBridgeProvider.isConnected() && isAuthorized(app)) {
             if (listener != null) postMain(() -> listener.onStatus(STATUS_STARTED));
             return;
         }
@@ -246,10 +259,34 @@ final class LocalBridgeAutoStart {
             return STATUS_FAILED;
         }
 
+        int status = executeHandshake(ADB_PORT, keys, command, interactive, interactive, listener);
+        if (status == STATUS_STARTED || status == STATUS_STARTED_ONCE) {
+            long waitEnd = SystemClock.elapsedRealtime() + 1200L;
+            while (!SpotifyBridgeProvider.isConnected() && SystemClock.elapsedRealtime() < waitEnd) {
+                try { Thread.sleep(100L); } catch (InterruptedException ie) { break; }
+            }
+            if (!SpotifyBridgeProvider.isConnected()) {
+                android.util.Log.w("LocalBridgeAuto", "Bridge process exited or did not bind to provider");
+                return STATUS_FAILED;
+            }
+            setAuthorized(app, status == STATUS_STARTED);
+            return status;
+        }
+        return status;
+    }
+
+    static int runHandshakeForTest(int port, KeyPair keys, String apkPath,
+                                   boolean interactive, boolean verifyPersist) {
+        return executeHandshake(port, keys, buildStartCommand(apkPath), interactive, verifyPersist, null);
+    }
+
+    private static int executeHandshake(int port, KeyPair keys, String command,
+                                        boolean interactive, boolean verifyPersist, Listener listener) {
         Socket socket = new Socket();
+        boolean sentPublicKey = false;
         try {
             InetAddress loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
-            socket.connect(new InetSocketAddress(loopback, ADB_PORT), CONNECT_TIMEOUT_MS);
+            socket.connect(new InetSocketAddress(loopback, port), CONNECT_TIMEOUT_MS);
             socket.setTcpNoDelay(true);
             socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
             InputStream in = socket.getInputStream();
@@ -260,7 +297,6 @@ final class LocalBridgeAutoStart {
 
             Packet reply = readPacket(in);
             boolean sentSignature = false;
-            boolean sentPublicKey = false;
 
             while (reply.command == A_AUTH) {
                 if (reply.arg0 != AUTH_TOKEN || reply.payload.length == 0 || reply.payload.length > 64) {
@@ -288,7 +324,6 @@ final class LocalBridgeAutoStart {
             if (reply.command != A_CNXN) {
                 return STATUS_FAILED;
             }
-            setAuthorized(app, true);
 
             socket.setSoTimeout(SHELL_TIMEOUT_MS);
             int localId = 1;
@@ -320,15 +355,54 @@ final class LocalBridgeAutoStart {
             }
 
             String text = stdout.toString();
-            if (text.contains("BRIDGE_LAUNCHED") || text.contains("BRIDGE_ALREADY") || remoteId != 0) {
-                android.util.Log.i("LocalBridgeAuto", "Bridge shell launch ok: " + text.trim());
-                return STATUS_STARTED;
+            if (text.contains("BRIDGE_FAILED")
+                    || (!text.contains("BRIDGE_READY") && !text.contains("BRIDGE_ALREADY"))) {
+                android.util.Log.w("LocalBridgeAuto", "Bridge shell launch failed: " + text.trim());
+                return STATUS_FAILED;
             }
-            return STATUS_FAILED;
+            android.util.Log.i("LocalBridgeAuto", "Bridge shell launch ok: " + text.trim());
         } catch (IOException io) {
             return STATUS_UNAVAILABLE;
         } catch (Exception err) {
             return STATUS_FAILED;
+        } finally {
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+
+        if (sentPublicKey && verifyPersist) {
+            return probeAlwaysAllow(port, keys) ? STATUS_STARTED : STATUS_STARTED_ONCE;
+        }
+        return STATUS_STARTED;
+    }
+
+    /**
+     * Non-interactive 2nd-connection check: sends ONLY AUTH_SIGNATURE (never AUTH_RSAPUBLICKEY)
+     * to verify whether the user checked "Always allow" on Android's USB debugging prompt.
+     */
+    private static boolean probeAlwaysAllow(int port, KeyPair keys) {
+        Socket socket = new Socket();
+        try {
+            InetAddress loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+            socket.connect(new InetSocketAddress(loopback, port), CONNECT_TIMEOUT_MS);
+            socket.setTcpNoDelay(true);
+            socket.setSoTimeout(PROBE_TIMEOUT_MS);
+            InputStream in = socket.getInputStream();
+            OutputStream out = socket.getOutputStream();
+
+            writePacket(out, A_CNXN, A_VERSION, MAX_DATA,
+                "host::features=cmd\0".getBytes(StandardCharsets.UTF_8));
+            Packet reply = readPacket(in);
+            if (reply.command == A_CNXN) return true;
+            if (reply.command != A_AUTH || reply.arg0 != AUTH_TOKEN
+                    || reply.payload.length == 0 || reply.payload.length > 64) {
+                return false;
+            }
+            byte[] sig = signAdbToken(keys.getPrivate(), reply.payload);
+            writePacket(out, A_AUTH, AUTH_SIGNATURE, 0, sig);
+            Packet authReply = readPacket(in);
+            return authReply.command == A_CNXN;
+        } catch (Exception ignored) {
+            return false;
         } finally {
             try { socket.close(); } catch (IOException ignored) {}
         }
@@ -343,9 +417,15 @@ final class LocalBridgeAutoStart {
     static String buildStartCommand(String apkSourceDir) {
         String cp = isSafeApkPath(apkSourceDir) ? apkSourceDir : FALLBACK_DEX;
         return "if pidof liquid_spotify_bridge >/dev/null 2>&1; then echo BRIDGE_ALREADY; "
-            + "else CLASSPATH='" + cp + "' nohup app_process /system/bin "
+            + "else rm -f /data/local/tmp/liquid-spotify-bridge.log; "
+            + "(trap '' HUP; CLASSPATH='" + cp + "' setsid app_process /system/bin "
             + "--nice-name=liquid_spotify_bridge " + BRIDGE_CLASS
-            + " </dev/null >/data/local/tmp/liquid-spotify-bridge.log 2>&1 & echo BRIDGE_LAUNCHED; fi";
+            + " </dev/null >/data/local/tmp/liquid-spotify-bridge.log 2>&1 &); "
+            + "i=0; while [ $i -lt 25 ]; do "
+            + "if grep -q SPOTIFY_BRIDGE_READY /data/local/tmp/liquid-spotify-bridge.log 2>/dev/null "
+            + "&& pidof liquid_spotify_bridge >/dev/null 2>&1; then echo BRIDGE_READY; exit 0; fi; "
+            + "sleep 0.2; i=$((i+1)); done; "
+            + "if pidof liquid_spotify_bridge >/dev/null 2>&1; then echo BRIDGE_READY; else echo BRIDGE_FAILED; fi; fi";
     }
 
     private static synchronized KeyPair loadOrCreateKeyPair(Context app) throws Exception {
