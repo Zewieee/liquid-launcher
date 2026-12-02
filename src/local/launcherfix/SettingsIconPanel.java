@@ -58,6 +58,22 @@ public final class SettingsIconPanel {
         heading.setScaleType(ImageView.ScaleType.CENTER);
         FrameLayout header=new FrameLayout(popup.activity);
         header.addView(heading,new FrameLayout.LayoutParams(-1,-1));
+
+        ImageView transferButton=new ImageView(popup.activity);
+        transferButton.setTag("sp_lan_transfer");
+        transferButton.setImageDrawable(new TransferGlyph());
+        transferButton.setScaleType(ImageView.ScaleType.CENTER);
+        transferButton.setFocusable(true);transferButton.setClickable(true);transferButton.setId(View.generateViewId());
+        transferButton.setContentDescription(t("Chuyển tệp Wi-Fi QR & Sao lưu","Wi-Fi QR transfer & Backup"));
+        transferButton.setBackground(background());
+        transferButton.setAccessibilityDelegate(new View.AccessibilityDelegate(){
+            @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){
+                super.onInitializeAccessibilityNodeInfo(host,info);info.setClassName("android.widget.Button");
+            }
+        });
+        transferButton.setOnClickListener(v->LanTransferDialog.show(popup,transferButton));
+        header.addView(transferButton,new FrameLayout.LayoutParams(px(48),px(48),Gravity.START|Gravity.CENTER_VERTICAL));
+
         TextView fontButton=new TextView(popup.activity);
         fontButton.setText("Aa");fontButton.setTextSize(20);fontButton.setTextColor(ReferenceControlPanel.TEXT);
         fontButton.setTypeface(Typeface.DEFAULT_BOLD);fontButton.setGravity(Gravity.CENTER);
@@ -98,7 +114,7 @@ public final class SettingsIconPanel {
         View[] top=new View[8];
         System.arraycopy(popup.columnChips,0,top,0,4);
         System.arraycopy(popup.dockChips,0,top,4,4);
-        View[][] rows={{fontButton},top,java.util.Arrays.copyOfRange(actions,0,5),java.util.Arrays.copyOfRange(actions,5,10)};
+        View[][] rows={{transferButton,fontButton},top,java.util.Arrays.copyOfRange(actions,0,5),java.util.Arrays.copyOfRange(actions,5,10)};
         for(int row=0;row<rows.length;row++)for(int col=0;col<rows[row].length;col++) {
             final int r=row,c=col;
             rows[row][col].setOnKeyListener((view,key,event)-> {
@@ -305,5 +321,44 @@ public final class SettingsIconPanel {
         public int getOpacity(){return PixelFormat.TRANSLUCENT;}
         public void setAlpha(int alpha){}
         public void setColorFilter(ColorFilter filter){}
+    }
+
+    /** Minimalist 3-corner QR finder + sync dot glyph matching SettingsIconPanel stroke language. */
+    private final class TransferGlyph extends Drawable {
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF box=new RectF();
+        TransferGlyph(){
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+        @Override public int getIntrinsicWidth(){return px(24);}
+        @Override public int getIntrinsicHeight(){return px(24);}
+        @Override public void draw(Canvas canvas){
+            Rect b=getBounds();
+            float s=Math.min(px(24),Math.min(b.width(),b.height()));
+            if(s<=0f)return;
+            int save=canvas.save();
+            canvas.translate(b.exactCenterX()-s/2f,b.exactCenterY()-s/2f);
+            canvas.scale(s/24f,s/24f);
+            paint.setColor(ReferenceControlPanel.TEXT);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.8f);
+            box.set(3,3,10,10);canvas.drawRoundRect(box,1.8f,1.8f,paint);
+            box.set(14,3,21,10);canvas.drawRoundRect(box,1.8f,1.8f,paint);
+            box.set(3,14,10,21);canvas.drawRoundRect(box,1.8f,1.8f,paint);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(6.5f,6.5f,1.35f,paint);
+            canvas.drawCircle(17.5f,6.5f,1.35f,paint);
+            canvas.drawCircle(6.5f,17.5f,1.35f,paint);
+            // Bottom-right data dots
+            canvas.drawCircle(15.2f,15.2f,1.4f,paint);
+            canvas.drawCircle(19.6f,15.2f,1.4f,paint);
+            canvas.drawCircle(15.2f,19.6f,1.4f,paint);
+            canvas.drawCircle(19.6f,19.6f,1.4f,paint);
+            canvas.restoreToCount(save);
+        }
+        @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+        @Override public void setAlpha(int alpha){paint.setAlpha(alpha);}
+        @Override public void setColorFilter(ColorFilter filter){paint.setColorFilter(filter);}
     }
 }

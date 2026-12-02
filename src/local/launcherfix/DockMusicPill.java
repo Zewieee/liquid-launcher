@@ -230,9 +230,10 @@ final class DockMusicPill extends LinearLayout {
             layoutChanged = true;
         }
 
-        if (!TextUtils.equals(titleView.getText(), trackTitle)) {
-            titleView.setText(trackTitle);
-            setContentDescription((vi ? "Đang phát: " : "Now playing: ") + trackTitle);
+        String displayTitle = trackTitle == null ? "" : trackTitle;
+        if (!TextUtils.equals(titleView.getText(), displayTitle)) {
+            titleView.setText(displayTitle);
+            setContentDescription((vi ? "Đang phát: " : "Now playing: ") + displayTitle);
             layoutChanged = true;
         }
 

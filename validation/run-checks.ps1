@@ -1,5 +1,6 @@
 ﻿param(
     [string]$Tv,
+    [switch]$HostOnly,
     [switch]$Live,
     [switch]$LiveLyrics
 )
@@ -8,8 +9,10 @@ $release = Split-Path -Parent $PSScriptRoot
 . (Join-Path $release 'scripts\env.ps1')
 
 $tc = Resolve-LiquidToolchain -RepoRoot $release
-if (-not $Tv) { $Tv = $env:TV_ADDR }
-if (-not $Tv) { throw 'Pass -Tv <host:port> or set TV_ADDR in .env.' }
+if (-not $HostOnly) {
+    if (-not $Tv) { $Tv = $env:TV_ADDR }
+    if (-not $Tv) { throw 'Pass -Tv <host:port>, set TV_ADDR in .env, or pass -HostOnly for pure-JVM tests.' }
+}
 
 $classes = Join-Path $PSScriptRoot 'classes'
 $dex = Join-Path $PSScriptRoot 'dex'
@@ -33,7 +36,9 @@ $readingClasspath = $readingLibraries -join ';'
 $names = @(
     'CheckRunner', 'MetadataCheck', 'MultiMediaCheck', 'DirectMediaCheck', 'GenericMediaCheck',
     'BitChordLyricsCheck', 'Fix140LyricsCheck', 'Fix141Check', 'Fix142Check', 'Fix143VisualizerCheck',
-    'Fix144AccuracyCheck', 'Fix145OptimizeCheck', 'Fix146ImproveCheck', 'Fix147PlayClipCheck', 'Fix148MediaDiscoveryCheck', 'Fix149AuditCheck', 'Fix150Check', 'Fix151Check', 'Fix152Check', 'Fix153Check', 'Fix154Check', 'LiveParallelLyricsCheck', 'GalleryCheck',
+    'Fix144AccuracyCheck', 'Fix145OptimizeCheck', 'Fix146ImproveCheck', 'Fix147PlayClipCheck', 'Fix148MediaDiscoveryCheck', 'Fix149AuditCheck', 'Fix150Check', 'Fix151Check', 'Fix152Check', 'Fix153Check', 'Fix154Check',
+    'Fix155HostTest', 'Fix155Check', 'Fix156HostTest', 'Fix156Check', 'Fix157HostTest', 'Fix157Check', 'Fix158HostTest', 'Fix158Check', 'Fix159Check', 'Fix160Check',
+    'LiveParallelLyricsCheck', 'GalleryCheck',
     'SpotifyIdCheck', 'LiveMediaCheck', 'SourceChainCheck', 'ExtraSourcesCheck', 'RecordingCheck',
     'AggregateCheck', 'LatencyCheck', 'ProgressStateCheck', 'ProviderFormatCheck', 'CandidateCheck',
     'ManualLyricsCheck', 'RomajiCheck', 'KaraokeCheck', 'RubyLayoutCheck',
@@ -43,6 +48,21 @@ $sources = @($names | ForEach-Object { Join-Path $PSScriptRoot "$_.java" })
 
 & $tc.Javac -encoding UTF-8 -source 8 -target 8 -classpath "$($tc.AndroidJar);$stubsJar;$loader;$bridge;$readingClasspath" -d $classes @sources
 if ($LASTEXITCODE -ne 0) { throw 'Check compilation failed' }
+
+$hostTests = @(
+    'local.launcherfix.Fix155HostTest',
+    'local.launcherfix.Fix156HostTest',
+    'local.launcherfix.Fix157HostTest',
+    'local.launcherfix.Fix158HostTest'
+)
+foreach ($hostTest in $hostTests) {
+    & $tc.Java -classpath "$loader;$classes" $hostTest
+    if ($LASTEXITCODE -ne 0) { throw "$hostTest failed" }
+}
+if ($HostOnly) {
+    Write-Output 'HOST_TESTS_OK'
+    exit 0
+}
 
 $testJar = Join-Path $PSScriptRoot 'checks.jar'
 & $tc.Jar cf $testJar -C $classes .
@@ -68,6 +88,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Bridge dex push failed' }
 
     $checks = @(
+        'local.launcherfix.Fix160Check',
+        'local.launcherfix.Fix159Check',
+        'local.launcherfix.Fix158Check',
+        'local.launcherfix.Fix157Check',
+        'local.launcherfix.Fix156Check',
+        'local.launcherfix.Fix155Check',
         'local.launcherfix.Fix154Check',
         'local.launcherfix.Fix153Check',
         'local.launcherfix.Fix152Check',

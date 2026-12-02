@@ -151,16 +151,21 @@ final class RubyLyricsView extends View {
         float activeJpPx = 24.5f * sp;
         float activeRoPx = 10.2f * sp;
         activeJpPaint.setTextSize(activeJpPx);
+        activeJpPaint.setShadowLayer(4.5f * dp, 0f, 1.2f * dp, 0x70000000);
         activeGlowPaint.setTextSize(activeJpPx);
-        activeGlowPaint.setShadowLayer(7.0f * dp, 0f, 0f, 0x58ffffff);
+        activeGlowPaint.setShadowLayer(5.5f * dp, 0f, 1.5f * dp, 0x82000000);
         activeSweepPaint.setTextSize(activeJpPx);
-        activeSweepPaint.setShadowLayer(5.5f * dp, 0f, 0f, 0x3cffffff);
+        activeSweepPaint.setShadowLayer(4.5f * dp, 0f, 1.2f * dp, 0x74000000);
 
         activeRoPaint.setTextSize(activeRoPx);
+        activeRoPaint.setShadowLayer(3.0f * dp, 0f, 1.0f * dp, 0x6c000000);
         activeRoSweepPaint.setTextSize(activeRoPx);
+        activeRoSweepPaint.setShadowLayer(3.0f * dp, 0f, 1.0f * dp, 0x6c000000);
 
         inactiveJpPaint.setTextSize(19.0f * sp);
+        inactiveJpPaint.setShadowLayer(3.5f * dp, 0f, 1.0f * dp, 0x5c000000);
         inactiveRoPaint.setTextSize(8.8f * sp);
+        inactiveRoPaint.setShadowLayer(2.5f * dp, 0f, 0.8f * dp, 0x52000000);
 
         // Zero-allocation reusable shaders transformed via Matrix per active word.
         jpSweepShader = new LinearGradient(0f, 0f, 1f, 0f,
@@ -439,7 +444,7 @@ final class RubyLyricsView extends View {
 
         float focalY = Math.max(64f * dp, h * 0.195f);
         float topFade = 48f * dp;
-        float bottomClear = hudAwake ? 36f * dp : 10f * dp;
+        float bottomClear = 12f * dp;
         float bottomFade = 56f * dp;
 
         if (lyrics == null || !lyrics.isSynced() || lyrics.size() == 0) {
@@ -947,7 +952,9 @@ final class RubyLyricsView extends View {
             this.dp = dp;
             this.sp = context.getResources().getDisplayMetrics().scaledDensity;
             jpPaint.setTextSize(18.0f * sp);
+            jpPaint.setShadowLayer(3.5f * dp, 0f, 1.0f * dp, 0x68000000);
             roPaint.setTextSize(8.6f * sp);
+            roPaint.setShadowLayer(2.5f * dp, 0f, 0.8f * dp, 0x5c000000);
             refreshTypeface();
         }
 

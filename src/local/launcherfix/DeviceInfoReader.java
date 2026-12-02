@@ -50,6 +50,12 @@ final class DeviceInfoReader {
         if(pending!=null){pending.cancel(true);if(pending instanceof Runnable)WORKER.remove((Runnable)pending);pending=null;}
         session=null;
     }
+    void refreshNow(){
+        if(!running)return;
+        nextRam=SystemClock.uptimeMillis();
+        MAIN.removeCallbacks(tick);
+        MAIN.post(tick);
+    }
     private void sample(){
         if(!running)return;
         if(listener.get()==null){stop();return;}

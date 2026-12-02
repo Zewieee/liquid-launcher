@@ -854,51 +854,8 @@ public final class ControlPanelHelper {
 
     public static void cleanMemoryNow(final ControlCenter center) {
         if (center == null || center.activity == null) return;
-        final Activity act = center.activity;
-        final int[] pctBefore = new int[]{0};
-        final long beforeMb = queryAvailableRamMb(act, pctBefore);
-
-        if (act instanceof MainActivity) {
-            MemoryTrimmer.trim((MainActivity) act, 80);
-        } else {
-            ImageCache.trim(80);
-        }
         releaseShot(center);
-
-        // Android Performance Patterns: Run System.gc() in background worker
-        // to prevent freezing the UI thread during Stop-The-World garbage collection.
-        android.os.AsyncTask.THREAD_POOL_EXECUTOR.execute(new Runnable() {
-            @Override
-            public void run() {
-                System.gc();
-                final int[] pctAfter = new int[]{0};
-                final long afterMb = queryAvailableRamMb(act, pctAfter);
-                act.runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (act.isFinishing() || act.isDestroyed()) return;
-                        refreshRamStatus(center);
-                        boolean vi = center.vi;
-                        String msg;
-                        if (afterMb < 0L) {
-                            msg = vi ? "Đã giải phóng bộ nhớ" : "Memory optimized";
-                        } else {
-                            long delta = (beforeMb >= 0L && afterMb > beforeMb) ? (afterMb - beforeMb) : 0L;
-                            if (delta > 0L) {
-                                msg = vi
-                                    ? ("Đã dọn bộ nhớ đệm (+" + delta + " MB) • Trống " + afterMb + " MB")
-                                    : ("Cleaned cache (+" + delta + " MB) • Free " + afterMb + " MB");
-                            } else {
-                                msg = vi
-                                    ? ("Đã giải phóng bộ nhớ • Trống " + afterMb + " MB (" + pctAfter[0] + "%)")
-                                    : ("Memory optimized • Free " + afterMb + " MB (" + pctAfter[0] + "%)");
-                            }
-                        }
-                        Toast.makeText(act, msg, Toast.LENGTH_SHORT).show();
-                    }
-                });
-            }
-        });
+        RamCleaner.clean(center.activity, center, center.vi, null);
     }
 
     /** Register the existing settings popup for HOME/BACK dismissal. */
@@ -1571,6 +1528,7 @@ public final class ControlPanelHelper {
         cancelClockPillTasks();
         CrystalSoundEngine.stopAmbient(activity);
         FontChoice.dismiss(activity);
+        LanTransferDialog.dismiss(activity);
         cancelWallpaperImportPicker(activity);
         MiniPlayer.dismiss(activity);
         DockMusicPill.onDestroy(activity);
@@ -1611,6 +1569,7 @@ public final class ControlPanelHelper {
         if (MiniPlayer.dismissFromBack(main)) return true;
         if (FolderUi.dismissFromBack(main)) return true;
         if (AppSearch.dismissFromBack(main)) return true;
+        if (LanTransferDialog.dismissFromBack(main)) return true;
         if (DeviceInfoDialog.dismissFromBack(main)) return true;
         boolean pendingWallpaper = WallpaperCollectionHelper.cancelActions(main);
         pendingWallpaper = WallpaperCollectionHelper.cancelPopup(main) || pendingWallpaper;
@@ -1829,6 +1788,7 @@ public final class ControlPanelHelper {
     public static void onHomePressed(MainActivity main) {
         if (main == null) return;
         FontChoice.dismiss(main);
+        LanTransferDialog.dismiss(main);
         cancelWallpaperImportPicker(main);
         MiniPlayer.dismiss(main);
         FolderUi.dismiss(main);

@@ -22,7 +22,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot copy bridge to TV' }
 & $tc.Adb -s $Tv shell 'chmod 444 /data/local/tmp/liquid-spotify-bridge.dex'
 if ($LASTEXITCODE -ne 0) { throw 'Cannot protect bridge dex permissions' }
 
-& $tc.Adb -s $Tv shell 'if pidof liquid_spotify_bridge >/dev/null; then echo SPOTIFY_BRIDGE_ALREADY_RUNNING; else rm -f /data/local/tmp/liquid-spotify-bridge.log && CLASSPATH=/data/local/tmp/liquid-spotify-bridge.dex nohup app_process /system/bin --nice-name=liquid_spotify_bridge local.launcherbridge.SpotifyMediaBridge </dev/null >/data/local/tmp/liquid-spotify-bridge.log 2>&1 & fi'
+& $tc.Adb -s $Tv shell "if pidof liquid_spotify_bridge >/dev/null; then echo SPOTIFY_BRIDGE_ALREADY_RUNNING; else rm -f /data/local/tmp/liquid-spotify-bridge.log; trap '' HUP; CLASSPATH=/data/local/tmp/liquid-spotify-bridge.dex setsid app_process /system/bin --nice-name=liquid_spotify_bridge local.launcherbridge.SpotifyMediaBridge </dev/null >/data/local/tmp/liquid-spotify-bridge.log 2>&1 & fi"
 if ($LASTEXITCODE -ne 0) { throw 'Cannot start media bridge' }
 
 $bridgeLog = ''

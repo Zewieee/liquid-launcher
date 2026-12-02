@@ -180,18 +180,15 @@ public final class Fix146ImproveCheck {
         FastPixelOps.trimMemory(20);
         check(((int[]) shField.get(null)).length == 0, "FastPixelOps.trimMemory(20) releases sharpen row buffers");
 
-        Field hField = MusicBackdropView.class.getDeclaredField("sWorkerH");
-        Field sField = MusicBackdropView.class.getDeclaredField("sWorkerS");
-        Field mField = MusicBackdropView.class.getDeclaredField("sWorkerMax");
-        hField.setAccessible(true);
-        sField.setAccessible(true);
-        mField.setAccessible(true);
-        hField.set(null, new float[160 * 90]);
-        sField.set(null, new float[160 * 90]);
-        mField.set(null, new float[160 * 90]);
+        Field pxField = MusicBackdropView.class.getDeclaredField("sWorkerPx");
+        Field tmpField = MusicBackdropView.class.getDeclaredField("sWorkerTmp");
+        pxField.setAccessible(true);
+        tmpField.setAccessible(true);
+        pxField.set(null, new int[240 * 135]);
+        tmpField.set(null, new int[240 * 135]);
         MusicBackdropView.trimMemory(20);
-        check(hField.get(null) == null && sField.get(null) == null && mField.get(null) == null,
-            "MusicBackdropView.trimMemory(20) releases single-pass HSV scratch buffers");
+        check(pxField.get(null) == null && tmpField.get(null) == null,
+            "MusicBackdropView.trimMemory(20) releases worker blur scratch buffers");
 
         // 6. LiveLyrics Unison consecutive-404 15-minute cooldown & HTTP 200 recovery
         LiveLyrics.resetCooldownsForTest();

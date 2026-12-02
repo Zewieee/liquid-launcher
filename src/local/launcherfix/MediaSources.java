@@ -27,6 +27,7 @@ public final class MediaSources {
         if (key==87) return (actions & 32)!=0;
         if (key==88) return (actions & 16)!=0;
         if (key==85) return (actions & (512 | (playing ? 2 : 4)))!=0;
+        if (key==127) return playing && (actions & (512L | 2L))!=0;
         if (key==89 || key==90) return (actions & 256L)!=0;
         return false;
     }

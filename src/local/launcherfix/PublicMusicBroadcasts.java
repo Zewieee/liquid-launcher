@@ -161,7 +161,10 @@ final class PublicMusicBroadcasts {
     }
 
     static int mapControlKey(int key) {
-        if (key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || key == KeyEvent.KEYCODE_MEDIA_PLAY || key == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+        if (key == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+            return KeyEvent.KEYCODE_MEDIA_PAUSE;
+        }
+        if (key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || key == KeyEvent.KEYCODE_MEDIA_PLAY) {
             return KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
         }
         if (key == KeyEvent.KEYCODE_MEDIA_NEXT) return KeyEvent.KEYCODE_MEDIA_NEXT;

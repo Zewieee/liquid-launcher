@@ -82,7 +82,25 @@ $apktoolArgs += @('--aapt', "$($tc.BuildTools)\aapt2.exe", '-o', 'build\unsigned
 & $tc.Java @apktoolArgs
 Check
 
-& python -c "import zipfile; z=zipfile.ZipFile('build/unsigned.apk','a'); z.write('build/dex/classes.dex','classes2.dex',compress_type=zipfile.ZIP_DEFLATED); z.close()"
+$packDex = @'
+import pathlib, re, zipfile
+dex = []
+for p in pathlib.Path('build/dex').glob('classes*.dex'):
+    m = re.fullmatch(r'classes(\d*)\.dex', p.name)
+    if m:
+        dex.append((1 if not m.group(1) else int(m.group(1)), p))
+dex.sort(key=lambda item: item[0])
+if not dex:
+    raise RuntimeError('No dex files produced in build/dex')
+with zipfile.ZipFile('build/unsigned.apk', 'a') as z:
+    existing = set(z.namelist())
+    for idx, (_, p) in enumerate(dex, start=2):
+        target = f'classes{idx}.dex'
+        if target in existing:
+            raise RuntimeError(f'{target} already exists in build/unsigned.apk')
+        z.write(str(p), target, compress_type=zipfile.ZIP_DEFLATED)
+'@
+& python -c $packDex
 Check
 & python package-reading.py build/unsigned.apk
 Check

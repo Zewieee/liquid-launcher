@@ -223,6 +223,44 @@ final class SpotifyMetadata {
         return WORKER.allowsCoreThreadTimeOut();
     }
 
+    /** Instant non-UI binder lookup of active music package + display label for RAM cleaner protection. */
+    static String[] activeBridgePackageAndLabel() {
+        Response snap = readBridgeSnapshotOnly("");
+        if (snap == null || snap.source == null || snap.source.isEmpty() || snap.title == null || snap.title.isEmpty()) {
+            return null;
+        }
+        String label = snap.sourceLabel();
+        return new String[]{snap.source, (label == null || label.isEmpty()) ? snap.source : label};
+    }
+
+    private static Response readBridgeSnapshotOnly(String requestedSource) {
+        IBinder bridge = SpotifyBridgeProvider.reader();
+        if (bridge == null) return null;
+        Parcel request = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            request.writeInterfaceToken("local.launcherbridge.SpotifyMetadata.v1");
+            request.writeString("");
+            request.writeString(requestedSource == null ? "" : requestedSource);
+            if (!bridge.transact(1, request, reply, 0)) return null;
+            reply.readException();
+            int position = reply.dataPosition(), size = reply.readInt();
+            if (size < 12 || size > 548876) return null;
+            reply.setDataPosition(position);
+            byte[] packet = reply.createByteArray();
+            Response parsed = parse(new DataInputStream(new ByteArrayInputStream(packet)), "", 32);
+            if (parsed.art != null && !parsed.art.isRecycled()) {
+                parsed.art.recycle();
+            }
+            parsed.art = null;
+            return parsed;
+        } catch (Exception unavailable) {
+            return null;
+        } finally {
+            request.recycle();
+            reply.recycle();
+        }
+    }
+
     /**
      * Direct Media3/MediaBrowser fallbacks are only needed when the shell-owned bridge is
      * disconnected. When the bridge is alive and reports 0 sources, no app holds an active

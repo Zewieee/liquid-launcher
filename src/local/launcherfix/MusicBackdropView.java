@@ -39,8 +39,17 @@ final class MusicBackdropView extends View {
     // canvas was visibly upscaled on the 816dp TV card. One cached 1280x720 ARGB frame is
     // about 3.5MiB; the existing trim/crossfade cleanup still bounds retained frames.
     private static final int MAX_COMPOSED_W = 1280;
-    private static final int ATMO_W = 160;
-    private static final int ATMO_H = 90;
+    static final int ATMO_W = 240;
+    static final int ATMO_H = 135;
+    static final int ATMO_BLUR_RADIUS = 8;
+    static final int ATMO_BLUR_PASSES = 2;
+    static final int FULL_ATMO_BLUR_RADIUS = 14;
+    static final int FULL_ATMO_BLUR_PASSES = 2;
+    static final int FULL_ATMO_POST_RADIUS = 7;
+    static final int FULL_ATMO_POST_PASSES = 2;
+    static final float COVER_FADE_START_FRAC = 0.62f;
+    static final float RIGHT_VEIL_START_FRAC = 0.50f;
+    static final boolean ATMO_ZERO_DARKENING = true;
     private static final int DISSOLVE_STOPS = 21;
 
     private static final int[] DISSOLVE_COLORS = new int[DISSOLVE_STOPS];
@@ -52,7 +61,7 @@ final class MusicBackdropView extends View {
             float t = i / (float) (DISSOLVE_STOPS - 1);
             // Quintic smootherstep: zero 1st and 2nd derivatives at both t=0 and t=1 (eliminates Mach bands)
             float s = t * t * t * (t * (t * 6f - 15f) + 10f);
-            float alphaFrac = (float) Math.pow(Math.max(0f, 1f - s), 1.15);
+            float alphaFrac = Math.max(0f, 1f - s);
             int a = Math.max(0, Math.min(255, Math.round(255f * alphaFrac)));
             DISSOLVE_COLORS[i] = (a << 24) | 0x00ffffff;
             DISSOLVE_POSITIONS[i] = t;
@@ -93,12 +102,9 @@ final class MusicBackdropView extends View {
         return WORKER.allowsCoreThreadTimeOut();
     }
 
-    // Worker-thread-only reusable scratch buffers (160x90), lazily allocated & released on trimMemory.
+    // Worker-thread-only reusable scratch buffers (240x135), lazily allocated & released on trimMemory.
     private static volatile int[] sWorkerPx;
     private static volatile int[] sWorkerTmp;
-    private static volatile float[] sWorkerH;
-    private static volatile float[] sWorkerS;
-    private static volatile float[] sWorkerMax;
 
     // UI-thread 1-track full-resolution composed backdrop cache (evicted on Home stop/trim)
     private static WeakReference<MusicBackdropView> sActiveView = new WeakReference<>(null);
@@ -113,7 +119,11 @@ final class MusicBackdropView extends View {
     }
 
     static WallpaperTheme.Tone cachedToneFor(String revision) {
-        return hasCachedBackdrop(revision) ? sCachedTone : null;
+        if (revision == null || revision.isEmpty()) return null;
+        if (hasCachedBackdrop(revision) || hasCachedBackdrop(revision + "|atmo")) {
+            return sCachedTone;
+        }
+        return null;
     }
 
     private static boolean isHeldByActiveView(Bitmap bmp) {
@@ -153,9 +163,6 @@ final class MusicBackdropView extends View {
         if (level >= 20 || level == 10 || level == 15) {
             sWorkerPx = null;
             sWorkerTmp = null;
-            sWorkerH = null;
-            sWorkerS = null;
-            sWorkerMax = null;
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 evictCacheMain();
             } else {
@@ -185,6 +192,7 @@ final class MusicBackdropView extends View {
     private final AtomicInteger requestSeq = new AtomicInteger();
 
     private WallpaperTheme.Tone tone;
+    private boolean atmosphereOnly;
     private String sourceRevision = "";
     private boolean sourceFullRes;
     private Bitmap sourceArt;
@@ -194,6 +202,7 @@ final class MusicBackdropView extends View {
     private int composedGen = -1;
     private String composedRevision = "";
     private boolean composedFullRes;
+    private boolean composedAtmosphereOnly;
     private Bitmap previousComposed;
     private Bitmap deferredComposed;
     private String deferredRevision = "";
@@ -201,6 +210,7 @@ final class MusicBackdropView extends View {
     private boolean deferredAnimate;
     private int composedW, composedH;
     private int pendingTargetW, pendingTargetH, pendingGen = -1;
+    private boolean pendingAtmosphereOnly;
     private boolean animateNextChange;
     private boolean entranceActive;
     private boolean hasDrawnIdle;
@@ -253,13 +263,40 @@ final class MusicBackdropView extends View {
         setArtwork("", art, fallbackTone, allowCrossfade, true);
     }
 
+    private static String cacheKeyFor(String revision, boolean atmoOnly) {
+        if (revision == null || revision.isEmpty()) return "";
+        return atmoOnly ? (revision + "|atmo") : revision;
+    }
+
+    void setAtmosphereOnly(boolean enabled, boolean allowCrossfade) {
+        if (atmosphereOnly == enabled) return;
+        atmosphereOnly = enabled;
+        if (released || sourceArt == null || sourceArt.isRecycled()) return;
+        String key = cacheKeyFor(sourceRevision, enabled);
+        if (!key.isEmpty() && hasCachedBackdrop(key)) {
+            Bitmap cached = sCachedComposed;
+            requestSeq.incrementAndGet();
+            pendingGen = -1;
+            recycleDeferred();
+            composedRevision = key;
+            composedFullRes = true;
+            composedAtmosphereOnly = enabled;
+            composedGen = sourceGen;
+            commitComposed(cached, allowCrossfade && composed != null);
+            return;
+        }
+        animateNextChange = allowCrossfade && composed != null && getWidth() > 0 && getHeight() > 0;
+        scheduleComposeIfReady();
+    }
+
     void setArtwork(String revision, Bitmap art, WallpaperTheme.Tone fallbackTone,
                     boolean allowCrossfade, boolean fullRes) {
         String safeRev = revision == null ? "" : revision;
+        String cacheKey = cacheKeyFor(safeRev, atmosphereOnly);
         if (fallbackTone != null) tone = fallbackTone;
 
         // Instant 0ms hit if we already cached the sharp full-resolution backdrop for this exact track revision!
-        if (!safeRev.isEmpty() && hasCachedBackdrop(safeRev)) {
+        if (!cacheKey.isEmpty() && hasCachedBackdrop(cacheKey)) {
             Bitmap cached = sCachedComposed;
             WallpaperTheme.Tone cachedT = sCachedTone;
             if (cachedT != null) tone = cachedT;
@@ -286,12 +323,13 @@ final class MusicBackdropView extends View {
                 boolean shouldFade = allowCrossfade && (composed != null || hasDrawnIdle);
                 if (entranceActive && composed != null && !composed.isRecycled()) {
                     deferredComposed = cached;
-                    deferredRevision = safeRev;
+                    deferredRevision = cacheKey;
                     deferredFullRes = true;
                     deferredAnimate = shouldFade;
                 } else {
-                    composedRevision = safeRev;
+                    composedRevision = cacheKey;
                     composedFullRes = true;
+                    composedAtmosphereOnly = atmosphereOnly;
                     composedGen = sourceGen;
                     commitComposed(cached, shouldFade);
                 }
@@ -304,11 +342,12 @@ final class MusicBackdropView extends View {
         int nextW = validArt != null ? validArt.getWidth() : -1;
         int nextH = validArt != null ? validArt.getHeight() : -1;
         if (validArt == sourceArt && nextGen == sourceGen && nextW == sourceW && nextH == sourceH
-                && safeRev.equals(sourceRevision) && fullRes == sourceFullRes) {
+                && safeRev.equals(sourceRevision) && fullRes == sourceFullRes
+                && composedAtmosphereOnly == atmosphereOnly) {
             return;
         }
         // Never downgrade an already-displayed sharp backdrop to a low-res pill thumbnail of the same track
-        if (!safeRev.isEmpty() && safeRev.equals(composedRevision) && composedFullRes && !fullRes
+        if (!cacheKey.isEmpty() && cacheKey.equals(composedRevision) && composedFullRes && !fullRes
                 && composed != null && !composed.isRecycled()) {
             return;
         }
@@ -479,16 +518,20 @@ final class MusicBackdropView extends View {
         final int targetH = Math.max(4, Math.round((float) h * targetW / Math.max(1, w)));
         final Bitmap art = sourceArt;
         final int artGen = sourceGen;
-        final String rev = sourceRevision;
+        final boolean atmoOnly = atmosphereOnly;
+        final String rev = cacheKeyFor(sourceRevision, atmoOnly);
         final boolean fullRes = sourceFullRes;
         if (composed != null && !composed.isRecycled() && composedGen == artGen
+                && composedAtmosphereOnly == atmoOnly
                 && composedW == targetW && composedH == targetH && deferredComposed == null) {
             return;
         }
-        if (pendingGen == artGen && pendingTargetW == targetW && pendingTargetH == targetH) {
+        if (pendingGen == artGen && pendingAtmosphereOnly == atmoOnly
+                && pendingTargetW == targetW && pendingTargetH == targetH) {
             return;
         }
         pendingGen = artGen;
+        pendingAtmosphereOnly = atmoOnly;
         pendingTargetW = targetW;
         pendingTargetH = targetH;
         final boolean shouldCrossfade = animateNextChange;
@@ -497,7 +540,9 @@ final class MusicBackdropView extends View {
 
         WORKER.execute(() -> {
             if (seq != requestSeq.get() || art.isRecycled()) return;
-            final Bitmap built = buildComposedOffThread(art, targetW, targetH, seq, requestSeq);
+            final Bitmap built = atmoOnly
+                ? buildAtmosphereComposedOffThread(art, targetW, targetH, seq, requestSeq)
+                : buildComposedOffThread(art, targetW, targetH, seq, requestSeq);
             if (built == null) return;
             Handler mh = mainHandler();
             if (mh == null) {
@@ -516,12 +561,14 @@ final class MusicBackdropView extends View {
                     deferredRevision = rev;
                     deferredFullRes = fullRes;
                     composedGen = artGen;
+                    composedAtmosphereOnly = atmoOnly;
                     deferredAnimate = true;
                     return;
                 }
                 composedGen = artGen;
                 composedRevision = rev;
                 composedFullRes = fullRes;
+                composedAtmosphereOnly = atmoOnly;
                 boolean fadeFromShownIdle = composed == null && hasDrawnIdle && !entranceActive;
                 commitComposed(built, shouldCrossfade || fadeFromShownIdle);
                 if (fullRes && !rev.isEmpty()) {
@@ -664,7 +711,7 @@ final class MusicBackdropView extends View {
                 artMatrix.postTranslate(dx, dy);
                 artCanvas.drawBitmap(sourceArt, artMatrix, bmpPaint);
 
-                float fadeStart = artRight * 0.25f;
+                float fadeStart = artRight * COVER_FADE_START_FRAC;
                 dstInPaint.setShader(new LinearGradient(fadeStart, 0f, artRight, 0f,
                     DISSOLVE_COLORS, DISSOLVE_POSITIONS, Shader.TileMode.CLAMP));
                 artCanvas.drawRect(fadeStart, 0f, artRight, h, dstInPaint);
@@ -675,25 +722,7 @@ final class MusicBackdropView extends View {
                 artLayer.recycle();
             }
 
-            // 2. Calm smoked-velvet right-stage veil so bright/pastel covers never glare behind white lyrics
-            int darkRgb = hsvToRgbInt(domHsv[0], Math.min(0.45f, domHsv[1] * 0.95f), 0.06f) & 0x00ffffff;
-            shaderPaint.setShader(new LinearGradient(w * 0.44f, 0f, w, 0f,
-                new int[]{0x00000000, 0x14000000 | darkRgb, 0x2a000000 | darkRgb},
-                new float[]{0f, 0.52f, 1f}, Shader.TileMode.CLAMP));
-            out.drawRect(w * 0.44f, 0f, w, h, shaderPaint);
-
-            // 3. Balanced smoked-jewel bottom scrim for clean HUD/title legibility
-            shaderPaint.setShader(new LinearGradient(0f, h * 0.56f, 0f, h,
-                new int[]{
-                    0x00000000,
-                    0x26000000 | darkRgb,
-                    0x62000000 | darkRgb,
-                    0xa2000000 | darkRgb
-                },
-                new float[]{0f, 0.36f, 0.72f, 1f}, Shader.TileMode.CLAMP));
-            out.drawRect(0f, h * 0.56f, w, h, shaderPaint);
-
-            // 4. Subtle top crystal whisper (never milky)
+            // 2. Subtle top crystal whisper only (zero darkening veil or bottom dark scrim on the blur)
             shaderPaint.setShader(new LinearGradient(0f, 0f, 0f, h * 0.10f,
                 new int[]{0x0affffff, 0x00ffffff},
                 new float[]{0f, 1f}, Shader.TileMode.CLAMP));
@@ -704,6 +733,87 @@ final class MusicBackdropView extends View {
             if (result != null && !result.isRecycled()) result.recycle();
             return null;
         }
+    }
+
+    /** Full-card seamless smoked atmosphere backdrop (for Vinyl stage mode). */
+    static Bitmap buildAtmosphereComposedOffThread(Bitmap sourceArt, int w, int h, int seq, AtomicInteger activeSeq) {
+        if (sourceArt == null || sourceArt.isRecycled() || w < 4 || h < 4) return null;
+        Bitmap result = null;
+        try {
+            result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas out = new Canvas(result);
+            Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+            Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+
+            float[] domHsv = new float[]{215f, 0.16f, 0.48f};
+            Bitmap atmosphere = buildFullAtmosphereOffThread(sourceArt, domHsv);
+            if (atmosphere == null) {
+                result.recycle();
+                return null;
+            }
+            try {
+                out.drawBitmap(atmosphere,
+                    new Rect(0, 0, atmosphere.getWidth(), atmosphere.getHeight()),
+                    new Rect(0, 0, w, h), bmpPaint);
+            } finally {
+                atmosphere.recycle();
+            }
+
+            if (activeSeq != null && seq != activeSeq.get()) {
+                result.recycle();
+                return null;
+            }
+
+            // Subtle top crystal whisper only (zero darkening veil or bottom dark scrim on the blur)
+            shaderPaint.setShader(new LinearGradient(0f, 0f, 0f, h * 0.10f,
+                new int[]{0x0affffff, 0x00ffffff},
+                new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+            out.drawRect(0f, 0f, w, h * 0.10f, shaderPaint);
+            shaderPaint.setShader(null);
+            return result;
+        } catch (RuntimeException | OutOfMemoryError error) {
+            if (result != null && !result.isRecycled()) result.recycle();
+            return null;
+        }
+    }
+
+    private static Bitmap buildFullAtmosphereOffThread(Bitmap art, float[] outDomHsv) {
+        if (art == null || art.isRecycled()) return null;
+        Bitmap small = null;
+        boolean returned = false;
+        try {
+            int aw = art.getWidth(), ah = art.getHeight();
+            if (aw < 1 || ah < 1) return null;
+            small = Bitmap.createBitmap(ATMO_W, ATMO_H, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(small);
+            Paint p = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+            c.drawBitmap(art, new Rect(0, 0, aw, ah), new Rect(0, 0, ATMO_W, ATMO_H), p);
+            boxBlurAndToneMapWorker(small, FULL_ATMO_BLUR_RADIUS, FULL_ATMO_BLUR_PASSES, outDomHsv);
+            boxBlurOnlyWorker(small, FULL_ATMO_POST_RADIUS, FULL_ATMO_POST_PASSES);
+            returned = true;
+            return small;
+        } finally {
+            if (!returned && small != null && !small.isRecycled()) {
+                small.recycle();
+            }
+        }
+    }
+
+    private static void boxBlurOnlyWorker(Bitmap small, int radius, int passes) {
+        int w = small.getWidth(), h = small.getHeight();
+        int len = w * h;
+        if (w < 3 || h < 3 || radius < 1) return;
+        int[] px, tmp;
+        if (len == ATMO_W * ATMO_H && Thread.currentThread().getName().equals("music-backdrop")) {
+            px = sWorkerPx; if (px == null) { px = new int[len]; sWorkerPx = px; }
+            tmp = sWorkerTmp; if (tmp == null) { tmp = new int[len]; sWorkerTmp = tmp; }
+        } else {
+            px = new int[len];
+            tmp = new int[len];
+        }
+        small.getPixels(px, 0, w, 0, 0, w, h);
+        runSeparableBoxBlur(px, tmp, w, h, radius, passes);
+        small.setPixels(px, 0, w, 0, 0, w, h);
     }
 
     private static Bitmap buildAtmosphereOffThread(Bitmap art, float[] outDomHsv, Paint dstInPaint) {
@@ -734,7 +844,7 @@ final class MusicBackdropView extends View {
                 rightSample.recycle();
             }
 
-            boxBlurAndToneMapWorker(small, 21, 3, outDomHsv);
+            boxBlurAndToneMapWorker(small, ATMO_BLUR_RADIUS, ATMO_BLUR_PASSES, outDomHsv);
             returned = true;
             return small;
         } finally {
@@ -761,73 +871,68 @@ final class MusicBackdropView extends View {
 
         small.getPixels(px, 0, w, 0, 0, w, h);
         if (w >= 3 && h >= 3 && radius >= 1) {
-            int div = radius * 2 + 1;
-            for (int pass = 0; pass < passes; pass++) {
-                for (int y = 0; y < h; y++) {
-                    int row = y * w, rSum = 0, gSum = 0, bSum = 0;
-                    for (int i = -radius; i <= radius; i++) {
-                        int c = px[row + Math.max(0, Math.min(w - 1, i))];
-                        rSum += (c >> 16) & 255; gSum += (c >> 8) & 255; bSum += c & 255;
-                    }
-                    for (int x = 0; x < w; x++) {
-                        tmp[row + x] = 0xff000000 | ((rSum / div) << 16) | ((gSum / div) << 8) | (bSum / div);
-                        int outIdx = Math.max(0, x - radius);
-                        int inIdx = Math.min(w - 1, x + radius + 1);
-                        int cOut = px[row + outIdx], cIn = px[row + inIdx];
-                        rSum += ((cIn >> 16) & 255) - ((cOut >> 16) & 255);
-                        gSum += ((cIn >> 8) & 255) - ((cOut >> 8) & 255);
-                        bSum += (cIn & 255) - (cOut & 255);
-                    }
-                }
-                for (int x = 0; x < w; x++) {
-                    int rSum = 0, gSum = 0, bSum = 0;
-                    for (int i = -radius; i <= radius; i++) {
-                        int c = tmp[Math.max(0, Math.min(h - 1, i)) * w + x];
-                        rSum += (c >> 16) & 255; gSum += (c >> 8) & 255; bSum += c & 255;
-                    }
-                    for (int y = 0; y < h; y++) {
-                        px[y * w + x] = 0xff000000 | ((rSum / div) << 16) | ((gSum / div) << 8) | (bSum / div);
-                        int outIdx = Math.max(0, y - radius);
-                        int inIdx = Math.min(h - 1, y + radius + 1);
-                        int cOut = tmp[outIdx * w + x], cIn = tmp[inIdx * w + x];
-                        rSum += ((cIn >> 16) & 255) - ((cOut >> 16) & 255);
-                        gSum += ((cIn >> 8) & 255) - ((cOut >> 8) & 255);
-                        bSum += (cIn & 255) - (cOut & 255);
-                    }
-                }
-            }
+            runSeparableBoxBlur(px, tmp, w, h, radius, passes);
         }
 
         toneMapPixelsFast(px, outDomHsv);
         small.setPixels(px, 0, w, 0, 0, w, h);
     }
 
-    static void toneMapPixelsFast(int[] px, float[] outDomHsv) {
-        int n = px.length;
-        float[] hArr, sArr, mArr;
-        if (n == ATMO_W * ATMO_H && Thread.currentThread().getName().equals("music-backdrop")) {
-            hArr = sWorkerH; if (hArr == null || hArr.length < n) { hArr = new float[n]; sWorkerH = hArr; }
-            sArr = sWorkerS; if (sArr == null || sArr.length < n) { sArr = new float[n]; sWorkerS = sArr; }
-            mArr = sWorkerMax; if (mArr == null || mArr.length < n) { mArr = new float[n]; sWorkerMax = mArr; }
-        } else {
-            hArr = new float[n];
-            sArr = new float[n];
-            mArr = new float[n];
+    private static void runSeparableBoxBlur(int[] px, int[] tmp, int w, int h, int radius, int passes) {
+        int div = radius * 2 + 1;
+        for (int pass = 0; pass < passes; pass++) {
+            for (int y = 0; y < h; y++) {
+                int row = y * w, rSum = 0, gSum = 0, bSum = 0;
+                for (int i = -radius; i <= radius; i++) {
+                    int c = px[row + Math.max(0, Math.min(w - 1, i))];
+                    rSum += (c >> 16) & 255; gSum += (c >> 8) & 255; bSum += c & 255;
+                }
+                for (int x = 0; x < w; x++) {
+                    tmp[row + x] = 0xff000000 | ((rSum / div) << 16) | ((gSum / div) << 8) | (bSum / div);
+                    int outIdx = Math.max(0, x - radius);
+                    int inIdx = Math.min(w - 1, x + radius + 1);
+                    int cOut = px[row + outIdx], cIn = px[row + inIdx];
+                    rSum += ((cIn >> 16) & 255) - ((cOut >> 16) & 255);
+                    gSum += ((cIn >> 8) & 255) - ((cOut >> 8) & 255);
+                    bSum += (cIn & 255) - (cOut & 255);
+                }
+            }
+            for (int x = 0; x < w; x++) {
+                int rSum = 0, gSum = 0, bSum = 0;
+                for (int i = -radius; i <= radius; i++) {
+                    int c = tmp[Math.max(0, Math.min(h - 1, i)) * w + x];
+                    rSum += (c >> 16) & 255; gSum += (c >> 8) & 255; bSum += c & 255;
+                }
+                for (int y = 0; y < h; y++) {
+                    px[y * w + x] = 0xff000000 | ((rSum / div) << 16) | ((gSum / div) << 8) | (bSum / div);
+                    int outIdx = Math.max(0, y - radius);
+                    int inIdx = Math.min(h - 1, y + radius + 1);
+                    int cOut = tmp[outIdx * w + x], cIn = tmp[inIdx * w + x];
+                    rSum += ((cIn >> 16) & 255) - ((cOut >> 16) & 255);
+                    gSum += ((cIn >> 8) & 255) - ((cOut >> 8) & 255);
+                    bSum += (cIn & 255) - (cOut & 255);
+                }
+            }
         }
+    }
 
+    static void toneMapPixelsFast(int[] px, float[] outDomHsv) {
+        // Zero darkening: preserve 100% original blurred pixel brightness and colors; only sample dominant hue/saturation.
+        if (outDomHsv == null || outDomHsv.length < 2) return;
+        int n = px.length;
         double sumCos = 0, sumSin = 0, sumS = 0, weightSum = 0;
         final float inv255 = 1f / 255f;
 
-        // Single RGB -> HSV pass: caches (h, s, max) for all pixels while sampling stride-3 circular hue mean.
-        for (int i = 0, sampleCountdown = 0; i < n; i++) {
+        for (int i = 0; i < n; i += 3) {
             int c = px[i];
             float rf = ((c >> 16) & 255) * inv255;
             float gf = ((c >> 8) & 255) * inv255;
             float bf = (c & 255) * inv255;
             float max = rf > gf ? (rf > bf ? rf : bf) : (gf > bf ? gf : bf);
+            if (max < 0.04f || max > 0.97f) continue;
             float min = rf < gf ? (rf < bf ? rf : bf) : (gf < bf ? gf : bf);
             float delta = max - min;
-            float s = max <= 0f ? 0f : (delta / max);
+            float s = delta / max;
             float h;
             if (delta <= 1e-6f) {
                 h = 0f;
@@ -839,23 +944,12 @@ final class MusicBackdropView extends View {
                 h = 60f * (((rf - gf) / delta) + 4f);
             }
             if (h < 0f) h += 360f;
-            hArr[i] = h;
-            sArr[i] = s;
-            mArr[i] = max;
-
-            if (sampleCountdown == 0) {
-                sampleCountdown = 2;
-                if (max >= 0.04f && max <= 0.97f) {
-                    double wt = 0.15 + s * 0.85;
-                    double rad = h * (Math.PI / 180.0);
-                    sumCos += Math.cos(rad) * wt;
-                    sumSin += Math.sin(rad) * wt;
-                    sumS += s * wt;
-                    weightSum += wt;
-                }
-            } else {
-                sampleCountdown--;
-            }
+            double wt = 0.15 + s * 0.85;
+            double rad = h * (Math.PI / 180.0);
+            sumCos += Math.cos(rad) * wt;
+            sumSin += Math.sin(rad) * wt;
+            sumS += s * wt;
+            weightSum += wt;
         }
 
         float domH = 212f, domS = 0.14f;
@@ -868,39 +962,6 @@ final class MusicBackdropView extends View {
         }
         outDomHsv[0] = domH;
         outDomHsv[1] = domS;
-
-        for (int i = 0; i < n; i++) {
-            float h = hArr[i];
-            float s = sArr[i];
-            float max = mArr[i];
-
-            if (s < 0.035f && domS > 0.05f) {
-                h = domH;
-                s = Math.min(0.22f, domS * 0.65f);
-            } else if (s < 0.035f) {
-                h = 215f;
-                s = 0.08f;
-            } else {
-                s = Math.min(0.68f, s * 1.24f + 0.04f);
-            }
-
-            // Calm, velvety brightness curve: richer than pitch-black, never glaring on bright/pastel covers
-            float v = Math.max(0.13f, Math.min(0.47f, max * 0.68f + 0.04f));
-
-            int mapped = hsvToRgbInt(h, s, v);
-            int r = (mapped >> 16) & 255, g = (mapped >> 8) & 255, b = mapped & 255;
-            float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-            // Smooth rational soft-knee ceiling (~96..110) keeps pastel/white covers smoked & lyrics crisp
-            if (luma > 96f) {
-                float excess = luma - 96f;
-                float compressed = 96f + 16f * (excess / (excess + 30f));
-                float scale = compressed / luma;
-                r = Math.round(r * scale);
-                g = Math.round(g * scale);
-                b = Math.round(b * scale);
-            }
-            px[i] = 0xff000000 | (r << 16) | (g << 8) | b;
-        }
     }
 
     static int hsvToRgbInt(float h, float s, float v) {
@@ -939,9 +1000,9 @@ final class MusicBackdropView extends View {
             cachedIdleW = w;
             cachedIdleH = h;
             cachedIdleTone = t;
-            int topSmoked = hsvToRgbInt(t.hue, 0.22f, 0.32f) & 0x00ffffff;
-            int midSmoked = hsvToRgbInt(t.hue, 0.30f, 0.20f) & 0x00ffffff;
-            int botSmoked = hsvToRgbInt(t.hue, 0.38f, 0.11f) & 0x00ffffff;
+            int topSmoked = hsvToRgbInt(t.hue, 0.24f, 0.40f) & 0x00ffffff;
+            int midSmoked = hsvToRgbInt(t.hue, 0.30f, 0.28f) & 0x00ffffff;
+            int botSmoked = hsvToRgbInt(t.hue, 0.36f, 0.18f) & 0x00ffffff;
             cachedIdleLinear = new LinearGradient(0f, 0f, w, h,
                 new int[]{topSmoked | 0xd2000000, midSmoked | 0xdc000000, botSmoked | 0xe8000000},
                 new float[]{0f, 0.52f, 1f}, Shader.TileMode.CLAMP);

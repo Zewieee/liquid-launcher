@@ -86,8 +86,11 @@ final class ReferenceControlPanel {
   TextView dockTile=button(t("Thanh Dock","Dock"),ControlCenter.Glyph.DOCK,ControlPanelHelper.TAG_DOCK_CARD,c::callOpenDock);
   for(View tile:new View[]{brightness,volume,picture}){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);if(tile!=brightness)lp.setMarginStart(px(5));row1.addView(tile,lp);}add(right,row1,88,0);
   LinearLayout utilities=column("cc_reference_utilities");utilities.setPadding(px(8),px(12),px(8),px(8));utilities.setBackground(surface(TILE));TextView heading=caption(t("Điều khiển nhanh","Quick controls"));heading.setTextSize(SECONDARY_SP);heading.setPadding(px(12),0,px(12),px(8));utilities.addView(heading,new LinearLayout.LayoutParams(-1,-2));
-  TextView inputs=button(t("Nguồn vào","Inputs"),ControlCenter.Glyph.INPUT,"cc_reference_inputs",c::callOpenInputs),tv=button(t("Cài đặt TV","TV settings"),ControlCenter.Glyph.GEAR,ControlPanelHelper.TAG_TV_SETTINGS,c::callOpenSettings),home=button(t("Cài đặt Launcher","Launcher settings"),ControlCenter.Glyph.SLIDERS,ControlPanelHelper.TAG_HOME_SETTINGS,c::callOpenLauncherSettings);
-  for(TextView button:new TextView[]{dockTile,inputs,tv,home}){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,0,1);if(button!=dockTile)lp.topMargin=px(5);utilities.addView(button,lp);}LinearLayout.LayoutParams utilLp=new LinearLayout.LayoutParams(-1,0,1);utilLp.topMargin=px(8);right.addView(utilities,utilLp);
+  TextView inputs=button(t("Nguồn vào","Inputs"),ControlCenter.Glyph.INPUT,"cc_reference_inputs",c::callOpenInputs),
+   cleanRam=buttonDrawable(t("Dọn RAM","Free RAM"),new ControlPanelHelper.ExtraGlyph(ControlPanelHelper.ExtraGlyph.CLEAN_RAM,d,ICON_DP),"cc_reference_clean_ram",()->RamCleaner.clean(a,c,vi,null)),
+   tv=button(t("Cài đặt TV","TV settings"),ControlCenter.Glyph.GEAR,ControlPanelHelper.TAG_TV_SETTINGS,c::callOpenSettings),
+   home=button(t("Cài đặt Launcher","Launcher settings"),ControlCenter.Glyph.SLIDERS,ControlPanelHelper.TAG_HOME_SETTINGS,c::callOpenLauncherSettings);
+  for(TextView button:new TextView[]{dockTile,inputs,cleanRam,tv,home}){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,0,1);if(button!=dockTile)lp.topMargin=px(4);utilities.addView(button,lp);}LinearLayout.LayoutParams utilLp=new LinearLayout.LayoutParams(-1,0,1);utilLp.topMargin=px(8);right.addView(utilities,utilLp);
   new AdjustmentMode(brightness,heading,vi,c::callNudgeBacklight,()->c.canSetBacklight,c::callOpenPicture);
   new AdjustmentMode(volume,heading,vi,c::callNudgeVolume,()->true,()->c.callOpenTv(".device.sound.SoundActivity","android.settings.SOUND_SETTINGS"));
   c.firstButton=network;c.topRow=row1;c.bottomRow=utilities;
@@ -96,13 +99,16 @@ final class ReferenceControlPanel {
   link(avatar,system,brightness,avatar,avatar);
   link(brightness,avatar,volume,brightness,dockTile);link(volume,brightness,picture,volume,dockTile);
   link(picture,volume,picture,picture,dockTile);link(dockTile,avatar,dockTile,brightness,inputs);
-  link(inputs,avatar,inputs,dockTile,tv);link(tv,avatar,tv,inputs,home);link(home,avatar,home,tv,home);
+  link(inputs,avatar,inputs,dockTile,cleanRam);link(cleanRam,avatar,cleanRam,inputs,tv);link(tv,avatar,tv,cleanRam,home);link(home,avatar,home,tv,home);
   WallpaperTheme.apply(root,WallpaperTheme.current(c),d);
   return root;
  }
  TextView button(String title,int glyph,String tag,Runnable run){
+  return buttonDrawable(title,new ControlCenter.Glyph(glyph,d,ICON_DP),tag,run);
+ }
+ TextView buttonDrawable(String title,Drawable icon,String tag,Runnable run){
   TextView b=text(title,LABEL_SP,true);b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);b.setPadding(px(12),0,px(12),0);
-  Drawable icon=new ControlCenter.Glyph(glyph,d,ICON_DP);icon.setBounds(0,0,px(ICON_DP),px(ICON_DP));
+  icon.setBounds(0,0,px(ICON_DP),px(ICON_DP));
   b.setCompoundDrawablesRelative(icon,null,null,null);b.setCompoundDrawablePadding(px(8));focus(b,tag,title,run);return b;
  }
  void link(View v,View left,View right,View up,View down){v.setNextFocusLeftId(left.getId());v.setNextFocusRightId(right.getId());v.setNextFocusUpId(up.getId());v.setNextFocusDownId(down.getId());}

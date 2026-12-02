@@ -56,7 +56,7 @@ jobs:
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR" -d build/stubs @build/stubs.list
           jar cf build/stubs.jar -C build/stubs .
 
-          echo "2. Compiling 94 Java overlay modules + bundled bridge..."
+          echo "2. Compiling 104 Java overlay modules + bundled bridge..."
           find src -name '*.java' > build/sources.list
           echo "bridge/SpotifyMediaBridge.java" >> build/sources.list
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:build/stubs:$LIBS_CP" -d build/production @build/sources.list
@@ -69,9 +69,12 @@ jobs:
           jar cf bridge/bridge.jar -C bridge/classes .
           "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --output bridge/dex bridge/bridge.jar
 
-          echo "4. Compiling 39 ART verification suites..."
+          echo "4. Compiling 49 validation classes & running pure-JVM host tests..."
           find validation -name '*.java' > build/validation.list
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:build/stubs.jar:build/loader.jar:bridge/bridge.jar:$LIBS_CP" -d validation/classes @build/validation.list
+          for t in Fix155HostTest Fix156HostTest Fix157HostTest Fix158HostTest; do
+            java -classpath "build/loader.jar:validation/classes" "local.launcherfix.$t"
+          done
           jar cf validation/checks.jar -C validation/classes .
           "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --output validation/dex/checks-bundle.jar validation/checks.jar build/stubs.jar build/loader.jar libs/*.jar
           python3 package-reading.py validation/dex/checks-bundle.jar

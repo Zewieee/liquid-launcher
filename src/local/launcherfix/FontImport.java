@@ -139,6 +139,56 @@ public final class FontImport {
         return true;
     }
 
+    /** Synchronous background-thread import from a validated local file (used by LAN QR transfer). */
+    static String importFromFile(Context context, File sourceFile, String rawDisplayName) throws IOException {
+        if (context == null || sourceFile == null || !sourceFile.isFile()) {
+            throw new IOException("Font file unavailable");
+        }
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
+        File dir = directory(app);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create font directory");
+        File candidate = new File(dir, "font-" + UUID.randomUUID().toString().replace("-", "") + ".ttf");
+        if (!candidate.createNewFile()) throw new IOException("Font filename collision");
+        boolean removeCandidate = true;
+        try {
+            try (FileInputStream in = new FileInputStream(sourceFile);
+                 FileOutputStream out = new FileOutputStream(candidate)) {
+                byte[] buffer = new byte[8192];
+                long count = 0L;
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    count += read;
+                    if (count > MAX_BYTES) throw new IOException("Font exceeds 20 MiB");
+                    out.write(buffer, 0, read);
+                }
+                out.getFD().sync();
+            }
+            final Typeface ready = readFont(candidate);
+            String label = rawDisplayName == null ? "" : rawDisplayName.replaceAll("[\\p{Cntrl}]", "").trim();
+            if (label.isEmpty()) label = "Font";
+            if (label.length() > 96) label = label.substring(0, 96);
+            final String displayLabel = label;
+            SharedPreferences prefs = app.getSharedPreferences(PREFS, 0);
+            String previousFile = prefs.getString(FILE, null);
+            removeCandidate = false;
+            if (!prefs.edit().putString(FILE, candidate.getName()).putString(NAME, displayLabel).commit()) {
+                removeCandidate = true;
+                throw new IOException("Cannot save font selection");
+            }
+            try {
+                File old = ownedFile(app, previousFile);
+                if (old != null && !old.equals(candidate) && old.isFile()) old.delete();
+            } catch (IOException | RuntimeException ignored) {}
+            final Context finalApp = app;
+            final long epoch = FontChoice.epoch();
+            MAIN.post(() -> FontChoice.onCustomReady(finalApp, ready, displayLabel, true, epoch));
+            return displayLabel;
+        } finally {
+            if (removeCandidate && candidate.isFile()) candidate.delete();
+        }
+    }
+
     public static boolean hasSaved(Context context){
         try{File file=savedFile(context.getApplicationContext());return file!=null&&file.isFile();}
         catch(IOException|RuntimeException failure){return false;}

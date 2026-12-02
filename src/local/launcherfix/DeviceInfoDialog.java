@@ -37,6 +37,7 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
     private final boolean vi;
     private final int accent;
     private final LinearLayout panel;
+    private final TextView cleanRamButton;
     private final FrameLayout background;
     private final ImageView backdrop,portrait;
     private final TextView hardware,kernel,uptime;
@@ -52,15 +53,37 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
         setOwnerActivity(activity);
         panel=new LinearLayout(activity);panel.setOrientation(LinearLayout.VERTICAL);panel.setTag("device_info_panel");
         panel.setPadding(dp(22),dp(18),dp(22),dp(22));panel.setBackground(ClearGlass.panel(dp(24),density));
-        panel.setClickable(true);
-        panel.setFocusable(true);
-        panel.setFocusableInTouchMode(true);
-        panel.setDescendantFocusability(LinearLayout.FOCUS_BLOCK_DESCENDANTS);
 
         LinearLayout header=new LinearLayout(activity);header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title=text(vi?"Thiết bị":"Device",20,accent);
         if(Build.VERSION.SDK_INT>=28)title.setAccessibilityHeading(true);
         header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+
+        cleanRamButton=new TextView(activity);
+        cleanRamButton.setId(View.generateViewId());
+        cleanRamButton.setTag("device_info_clean_ram");
+        cleanRamButton.setText(vi?"Dọn RAM":"Free RAM");
+        cleanRamButton.setTextSize(12f);
+        cleanRamButton.setTextColor(Color.WHITE);
+        cleanRamButton.setTypeface(Typeface.DEFAULT_BOLD);
+        cleanRamButton.setGravity(Gravity.CENTER);
+        cleanRamButton.setPadding(dp(14),0,dp(14),0);
+        cleanRamButton.setFocusable(true);
+        cleanRamButton.setClickable(true);
+        cleanRamButton.setContentDescription(vi?"Giải phóng RAM nền, giữ nguyên nhạc đang phát":"Free background RAM while preserving active music");
+        Drawable ramIcon=new ControlPanelHelper.ExtraGlyph(ControlPanelHelper.ExtraGlyph.CLEAN_RAM,density,16);
+        ramIcon.setBounds(0,0,dp(16),dp(16));
+        cleanRamButton.setCompoundDrawablesRelative(ramIcon,null,null,null);
+        cleanRamButton.setCompoundDrawablePadding(dp(6));
+        android.graphics.drawable.StateListDrawable cleanBg=new android.graphics.drawable.StateListDrawable();
+        GradientDrawable focusBg=new GradientDrawable();focusBg.setCornerRadius(dp(14));focusBg.setColor(0xcc48627d);
+        GradientDrawable idleBg=new GradientDrawable();idleBg.setCornerRadius(dp(14));idleBg.setColor(0x28ffffff);
+        cleanBg.addState(new int[]{android.R.attr.state_focused},focusBg);
+        cleanBg.addState(new int[]{android.R.attr.state_pressed},focusBg);
+        cleanBg.addState(new int[]{},idleBg);
+        cleanRamButton.setBackground(cleanBg);
+        cleanRamButton.setOnClickListener(v->RamCleaner.clean(activity,parent.get(),vi,report->onRamCleaned()));
+        header.addView(cleanRamButton,new LinearLayout.LayoutParams(-2,dp(34)));
         panel.addView(header,new LinearLayout.LayoutParams(-1,dp(48)));
 
         DisplayMetrics metrics=activity.getResources().getDisplayMetrics();
@@ -139,7 +162,7 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
         dialog.show();
         active=new WeakReference<>(dialog);
         Window window=dialog.getWindow();if(window!=null)window.setLayout(-1,-1);
-        dialog.panel.requestFocus();
+        dialog.cleanRamButton.requestFocus();
         if(animate){
             dialog.panel.postOnAnimation(()->{
                 if(!dialog.panel.isAttachedToWindow()||PopupOptimizer.isClosing(dialog))return;
@@ -167,6 +190,9 @@ public final class DeviceInfoDialog extends Dialog implements DeviceInfoReader.L
     @Override protected void onStop(){
         panel.animate().cancel();background.animate().cancel();
         if(reader!=null)reader.stop();super.onStop();
+    }
+    private void onRamCleaned(){
+        if(!disposed&&reader!=null)reader.refreshNow();
     }
     private void dispose(){
         if(disposed)return;disposed=true;reader.stop();

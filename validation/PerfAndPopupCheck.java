@@ -130,8 +130,8 @@ public final class PerfAndPopupCheck {
             "Off-thread 1280x720 backdrop composition");
         check(composed.getAllocationByteCount() <= 1280 * 720 * 4, "Popup composed frame <=3.52MiB");
         float rightStageLuma = lumaOf(composed.getPixel(1013, 293));
-        check(rightStageLuma >= 58f && rightStageLuma <= 108f,
-            "Balanced calm smoked-glass right-stage atmosphere luma=" + rightStageLuma);
+        check(rightStageLuma >= 85f && rightStageLuma <= 105f,
+            "Zero-darkening right-stage atmosphere preserves blue cover brightness luma=" + rightStageLuma);
 
         float maxStepDelta = 0f;
         float prevLuma = lumaOf(composed.getPixel(187, 293));
@@ -158,8 +158,8 @@ public final class PerfAndPopupCheck {
         pastelArt.eraseColor(0xffdcd0d4);
         Bitmap pastelComposed = MusicBackdropView.buildComposedOffThread(pastelArt, 1280, 720, 7, seq);
         float pastelStageLuma = lumaOf(pastelComposed.getPixel(1013, 293));
-        check(pastelStageLuma >= 65f && pastelStageLuma <= 112f,
-            "Pastel bright cover calmed to smoked glass for crisp white lyrics: luma=" + pastelStageLuma);
+        check(pastelStageLuma >= 200f && pastelStageLuma <= 220f,
+            "Pastel bright cover preserves full un-darkened brightness: luma=" + pastelStageLuma);
         pastelComposed.recycle();
         pastelArt.recycle();
 

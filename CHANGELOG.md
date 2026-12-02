@@ -2,6 +2,60 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.160] - 2026-12-02
+
+### Zero-Darkening 1:1 Music Stage Blur & Crisp Lyrics Text Shadows
+- **Zero-Darkening Backdrop Blur (`MusicBackdropView`):**
+  - Enabled `ATMO_ZERO_DARKENING = true`: `toneMapPixelsFast` extracts only dominant hue/saturation (`outDomHsv`) and preserves **100% of original blurred album RGB pixels**—removing HSV brightness capping, perceived-luma compression, unused `sWorkerH`/`sWorkerS`/`sWorkerMax` float scratch arrays, the right-column dark veil, and the bottom dark scrim across both cover-dissolve (`Glass`/`Drift`) and full-atmosphere (`Vinyl`) modes.
+- **Legible Lyrics Over Bright Backdrops (`RubyLyricsView`):**
+  - Added tight dark drop-shadows (`setShadowLayer`) to synced karaoke (`activeJpPaint`, `activeGlowPaint`, `activeSweepPaint`, `activeRoPaint`, `activeRoSweepPaint`, `inactiveJpPaint`, `inactiveRoPaint`) and `Plain` lyrics paints so white text remains sharp over bright pastel or white album art without dimming the backdrop.
+- **Verification:** Added `Fix160Check` (`14` cases) and updated `Fix146ImproveCheck` worker-buffer reflection check — **42/42** default ART suites (**8,438** assertions) + `LiveMediaCheck` (**24**) = **8,462/8,462** assertions passing on TV.
+
+## [3.3-fix.159] - 2026-12-02
+
+### Music Stage Blur Brightness Lift (Superseded by Zero-Darkening in `fix.160`)
+- **Brighter Atmosphere Tone-Mapping (`MusicBackdropView`):** Lifted blurred backdrop HSV value range (`0.32..0.72`), introduced perceived-luma floor (`ATMO_LUMA_FLOOR = 64f`), raised soft knee (`124f`), lightened right/bottom scrims, and brightened `drawIdleGlass`.
+- **Verification:** Added `Fix159Check` — **41/41** default ART suites (**8,433** assertions) + `LiveMediaCheck` (**24**) = **8,457/8,457** assertions passing.
+
+## [3.3-fix.158] - 2026-12-02
+
+### Sharper Cover Margin, Single-Row Stage Controls & Sleep Timer Removal
+- **Less Blur Bleed Into Cover Art (`MusicBackdropView`):** Shifted `COVER_FADE_START_FRAC` from `0.36f` (`22.1%` width) to **`0.62f`** (`38.1%` untouched sharp cover art), replaced `pow(1 - s, 1.15)` with pure C2 quintic smootherstep (`1 - s`), and pushed `RIGHT_VEIL_START_FRAC` to `0.50f`.
+- **Unified Bottom Control Strip (`MiniPlayer`):** Moved `stageStyleButton` (`✦ Glass` / `✦ Vinyl` / `✦ Drift`) into the bottom `actionRow` (`leftBottom` widened `438dp → 464dp`) so all 6 controls sit on one D-pad row (`Previous · Play/Pause · Next · Source ▾ · ✦ Style · ↗ Open app`), removing `topUtilityRow` and leaving the top artwork area clear (with conditional `bridgeButton` tucked top-left and `View.GONE` when persistently authorized).
+- **Sleep Timer Removed:** Deleted `MusicSleepState.java` and `MusicSleepTimer.java` and removed all sleep hooks, dock badges, and dialogs from `MiniPlayer`, `DockMusicPill`, and `SpotifyMetadata` while retaining `activeBridgePackageAndLabel()` for `RamCleaner`.
+- **Verification:** Added `Fix158HostTest` and `Fix158Check` — **40/40** default ART suites + `LiveMediaCheck` = **8,444/8,444** assertions passing.
+
+## [3.3-fix.157] - 2026-12-01
+
+### Lighter Music Backdrop Blur, Clean Full-Height Lyrics UI & Aurora Removal
+- **Lighter, Crisper Backdrop Blur (`MusicBackdropView`):** Raised atmosphere resolution from `160×90` to **`240×135`** and cut blur passes to `ATMO_BLUR_RADIUS = 8, passes = 2` (`Glass`/`Drift`) and `FULL_ATMO_BLUR_RADIUS = 14/2 + post 7/2` (`Vinyl`).
+- **Decluttered Lyrics Stage (`MiniPlayer`, `RubyLyricsView`):** Removed the manual `Sync` (`lyricOffsetButton`), `Sources +` (`lyricAccess`), `Spotify +` (`spotifyAccess`), and `Lyrics` picker (`lyricFind`) buttons plus the `lyricCredit` / `creditRow` footer, expanding synced lyrics to full right-column height (`bottomClear = 12dp`) while keeping automatic 7-source lyrics, Kuromoji Romaji, and BitChord live lyrics active under the hood.
+- **3 Clean Stage Modes (`MusicStageEngine`, `MusicStageEffectView`):** Removed `Aurora` (`STYLE_AURORA`), keeping **Glass (`0`)**, **Vinyl (`1`)**, and **Drift (`2`)** with automatic preference migration (`stage_style` → `stage_style_v2`, mapping legacy `2 → 0` and `3 → 2`).
+- **Verification:** Added `Fix157HostTest` and `Fix157Check` — **39/39** default ART suites + `LiveMediaCheck` = **8,239/8,239** assertions passing.
+
+## [3.3-fix.156] - 2026-12-01
+
+### Typed JSON Backup & Restore, Wi-Fi QR Phone Transfer Hub & Smart Music-Safe RAM Cleaner
+- **Full Configuration Backup & Restore (`LauncherBackupPolicy`, `LauncherBackupManager`):**
+  - Exports and restores **10 allowlisted `SharedPreferences` stores** (`launcher_settings`, `launcher_font`, `crystal_ui_sound`, `wallpaper_icon_theme`, `wallpaper_collections`, `wallpaper_rotation`, `live_wallpaper`, `liquid_music_stage`, `liquid_lyric_choices`, `liquid_lyric_offsets`) with exact Android type fidelity (`b/i/l/f/s/ss`), plus `app_folders.json` and `order.txt` (`tvhome-order 1` validated).
+  - Enforces a strict secret-store and key-fragment denylist (`token`, `cookie`, `secret`, `private`, `sp_dc`, `password`, `auth`, `rsa_`) on both export and tampered import, plus cross-device fallback for missing local fonts or live video wallpapers.
+- **Wi-Fi QR Phone Transfer & Backup Hub (`QrMatrixEncoder`, `LanCompanionProtocol`, `LanCompanionServer`, `LanTransferDialog`, `FontImport`, `SettingsIconPanel`, `ControlPanelHelper`):**
+  - Built-in pure-Java **ISO/IEC 18004 QR generator** (Versions 1–6, Byte mode, ECC-L GF(256) Reed-Solomon, best-mask 0–7).
+  - Ephemeral **LAN-only HTTP/1.1 server** (`ServerSocket(0)`), active only while `LanTransferDialog` is open, enforcing RFC1918 peer IP checks, constant-time 64-bit random session URL token verification, 3-worker cap, magic-byte file sniffing, and **64 KB direct-to-disk streaming** (`JPG`/`PNG`/`WEBP` ≤ `35 MB`, `MP4` ≤ `200 MB`, `.ttf`/`.otf` ≤ `20 MB`, JSON backup ≤ `1 MB`).
+- **Smart Music-Safe RAM Cleaner (`RamCleanerPolicy`, `RamCleaner`, `ReferenceControlPanel`, `DeviceInfoDialog`, `DeviceInfoReader`):**
+  - Added `Free RAM` / `Dọn RAM` action in Control Center and `DeviceInfoDialog` (`KILL_BACKGROUND_PROCESSES` + `MemoryTrimmer` trim), explicitly preserving the active playing/paused music app, launcher, active IME, and core Android TV / Google TV / Xiaomi TV services.
+- **Verification:** Added `Fix156HostTest` and `Fix156Check` — **38/38** default ART suites passing.
+
+## [3.3-fix.155] - 2026-12-01
+
+### Liquid Glass Stage Visual Modes & Explicit Non-Toggling Media Pause
+- **Stage Visual Engine (`MusicStageEngine`, `MusicStageEffectView`, `MusicBackdropView`, `MiniPlayer`):**
+  - Introduced zero-permission, zero-per-frame-allocation stage visual modes (`Glass`, `Vinyl` rotating turntable + tonearm, `Drift` breathing glass halos + 36 floating bokeh motes, and an initial `Aurora` mode later removed in `fix.157`).
+- **Explicit Non-Toggling `KEYCODE_MEDIA_PAUSE (127)` (`MediaSources`, `SpotifyMediaBridge`, `MochyMediaBrowser`, `PublicMusicBroadcasts`):**
+  - Wired strict playing-only `KEYCODE_MEDIA_PAUSE` handling across all media transport backends (`MediaSources.supports(actions, 127, playing)`).
+  - *(Note: An initial Sleep Timer added in `fix.155` was subsequently removed in `fix.158`.)*
+- **Verification:** Added `Fix155HostTest` and `Fix155Check` — **37/37** default ART suites passing.
+
 ## [3.3-fix.154] - 2026-12-01
 
 ### Fix PTY `SIGHUP` Bridge Death, Verify `alwaysAllow` Persistence & 0ms Bridge Wakeup

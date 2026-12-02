@@ -9,7 +9,7 @@ labels: bug
 A clear, concise description of the issue.
 
 ## Environment
-- **Liquid Launcher release:** (e.g. `v3.3-fix.145`)
+- **Liquid Launcher release:** (e.g. `v3.3-fix.160`)
 - **Android TV version & device:** (e.g. Android TV 12 / Google TV)
 - **Media app involved (if any):** (e.g. Spotify, BitChord, SmartTube)
 - **ADB Media Bridge active?** Yes / No

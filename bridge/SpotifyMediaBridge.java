@@ -276,7 +276,10 @@ public final class SpotifyMediaBridge {
                 if (controls == null) return false;
                 if (key == 87) controls.skipToNext();
                 else if (key == 88) controls.skipToPrevious();
-                else if (key == 89 || key == 90) {
+                else if (key == 127) {
+                    if (!playing) return false;
+                    controls.pause();
+                } else if (key == 89 || key == 90) {
                     MediaMetadata meta = entry.metadata;
                     long duration = meta == null ? 0L : Math.max(0L, meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
                     long target = MediaSources.seekTarget(state.getPosition(), state.getLastPositionUpdateTime(),
