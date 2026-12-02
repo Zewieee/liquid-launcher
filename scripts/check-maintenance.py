@@ -17,10 +17,15 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 
-MAVEN_URLS = {
-    "kuromoji-core-0.9.0.jar": "https://repo1.maven.org/maven2/com/atilika/kuromoji/kuromoji-core/0.9.0/kuromoji-core-0.9.0.jar",
-    "kuromoji-ipadic-0.9.0.jar": "https://repo1.maven.org/maven2/com/atilika/kuromoji/kuromoji-ipadic/0.9.0/kuromoji-ipadic-0.9.0.jar",
-    "snakeyaml-2.7.jar": "https://repo1.maven.org/maven2/org/yaml/snakeyaml/2.7/snakeyaml-2.7.jar",
+MAVEN_BASES = (
+    "https://repo1.maven.org/maven2/",
+    "https://maven-central.storage-download.googleapis.com/maven2/",
+)
+
+MAVEN_PATHS = {
+    "kuromoji-core-0.9.0.jar": "com/atilika/kuromoji/kuromoji-core/0.9.0/kuromoji-core-0.9.0.jar",
+    "kuromoji-ipadic-0.9.0.jar": "com/atilika/kuromoji/kuromoji-ipadic/0.9.0/kuromoji-ipadic-0.9.0.jar",
+    "snakeyaml-2.7.jar": "org/yaml/snakeyaml/2.7/snakeyaml-2.7.jar",
 }
 
 FORBIDDEN_EXTS = {
@@ -105,14 +110,35 @@ def fetch_pinned_libs() -> None:
     libs_dir = ROOT / "libs"
     checksums = json.loads((libs_dir / "checksums.json").read_text(encoding="utf-8"))
     ctx = ssl.create_default_context()
-    for name, url in MAVEN_URLS.items():
+    for name, rel in MAVEN_PATHS.items():
         expected = checksums[name].lower()
         dest = libs_dir / name
         if not dest.is_file():
-            print(f"Downloading {name} ...")
-            req = urllib.request.Request(url, headers={"User-Agent": "LiquidLauncher-Build/3.3"})
-            with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
-                dest.write_bytes(resp.read())
+            last_err = None
+            for base in MAVEN_BASES:
+                url = base + rel
+                for attempt in range(2):
+                    try:
+                        print(f"Downloading {name} from {base} ...")
+                        req = urllib.request.Request(url, headers={"User-Agent": "LiquidLauncher-Build/3.3"})
+                        with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
+                            dest.write_bytes(resp.read())
+                        last_err = None
+                        break
+                    except urllib.error.HTTPError as e:
+                        last_err = e
+                        print(f"  WARN: {base} returned HTTP {e.code} for {name}")
+                        if e.code == 429:
+                            break  # Switch immediately to next Maven Central mirror
+                        time.sleep(1.0 + attempt)
+                    except Exception as e:
+                        last_err = e
+                        print(f"  WARN: {base} failed for {name}: {e}")
+                        time.sleep(1.0 + attempt)
+                if dest.is_file():
+                    break
+            if not dest.is_file():
+                raise SystemExit(f"ERROR: Could not download {name}: {last_err}")
         actual = hashlib.sha256(dest.read_bytes()).hexdigest().lower()
         if actual != expected:
             dest.unlink(missing_ok=True)

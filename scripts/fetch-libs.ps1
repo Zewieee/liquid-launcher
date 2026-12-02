@@ -7,19 +7,36 @@ if (-not (Test-Path -LiteralPath $checksumPath)) {
 }
 
 $checksums = Get-Content -LiteralPath $checksumPath -Raw | ConvertFrom-Json
-$urls = @{
-    'kuromoji-core-0.9.0.jar'   = 'https://repo1.maven.org/maven2/com/atilika/kuromoji/kuromoji-core/0.9.0/kuromoji-core-0.9.0.jar'
-    'kuromoji-ipadic-0.9.0.jar' = 'https://repo1.maven.org/maven2/com/atilika/kuromoji/kuromoji-ipadic/0.9.0/kuromoji-ipadic-0.9.0.jar'
-    'snakeyaml-2.7.jar'         = 'https://repo1.maven.org/maven2/org/yaml/snakeyaml/2.7/snakeyaml-2.7.jar'
+$bases = @(
+    'https://repo1.maven.org/maven2/',
+    'https://maven-central.storage-download.googleapis.com/maven2/'
+)
+$paths = @{
+    'kuromoji-core-0.9.0.jar'   = 'com/atilika/kuromoji/kuromoji-core/0.9.0/kuromoji-core-0.9.0.jar'
+    'kuromoji-ipadic-0.9.0.jar' = 'com/atilika/kuromoji/kuromoji-ipadic/0.9.0/kuromoji-ipadic-0.9.0.jar'
+    'snakeyaml-2.7.jar'         = 'org/yaml/snakeyaml/2.7/snakeyaml-2.7.jar'
 }
 
-foreach ($name in $urls.Keys) {
+foreach ($name in $paths.Keys) {
     $expected = $checksums.$name
     if (-not $expected) { throw "No pinned SHA-256 found for $name" }
     $dest = Join-Path $libsDir $name
     if (-not (Test-Path -LiteralPath $dest)) {
-        Write-Output "Downloading $name ..."
-        Invoke-WebRequest -UseBasicParsing -Uri $urls[$name] -OutFile $dest
+        $downloaded = $false
+        $lastErr = $null
+        foreach ($base in $bases) {
+            try {
+                Write-Output "Downloading $name from $base ..."
+                Invoke-WebRequest -UseBasicParsing -Uri ($base + $paths[$name]) -OutFile $dest
+                $downloaded = $true
+                break
+            } catch {
+                $lastErr = $_
+                Write-Warning "Mirror $base failed for ${name}: $($_.Exception.Message)"
+                Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if (-not $downloaded) { throw "Failed to download ${name}: $lastErr" }
     }
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $dest).Hash.ToLowerInvariant()
     if ($actual -ne $expected.ToLowerInvariant()) {
