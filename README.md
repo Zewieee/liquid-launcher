@@ -6,7 +6,8 @@
 
 [![CI Build & Security Audit](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml)
 [![Lyric Providers Health](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml)
-[![Version](https://img.shields.io/badge/release-v3.3--fix.160-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/release-v3.3--fix.160-0ea5e9?style=flat-square)](https://github.com/Zewieee/liquid-launcher/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-APK_(Android_TV)-2563eb?style=flat-square&logo=android&logoColor=white)](https://github.com/Zewieee/liquid-launcher/releases/latest)
 [![Android API](https://img.shields.io/badge/Android_TV-API_26%2B-3ddc84?style=flat-square&logo=android&logoColor=white)](#prerequisites)
 [![Rust](https://img.shields.io/badge/Rust-1.85.1_(JNI)-f97316?style=flat-square&logo=rust&logoColor=white)](#architecture)
 [![Page Size](https://img.shields.io/badge/ELF_Alignment-16_KB-6366f1?style=flat-square)](#key-features)
@@ -25,7 +26,7 @@
 
 **Liquid Launcher** is an Android TV launcher overlay engineered for **frameless translucent Clear Glass**, **remote D-pad ergonomics**, **low-RAM living-room hardware (1.5–2 GB TVs)**, and **60fps fluidity**. It combines **104 Java overlay modules**, a **zero-dependency Rust + C JNI engine (`4` native source files)**, a **bundled + standalone public `MediaSession` ADB bridge**, **28 host API stubs**, and **49 verification classes** (**4** pure-JVM host suites + **42** default on-device ART suites + **2** opt-in live suites; **8,462/8,462** assertions passing on TV as of `v3.3-fix.160`).
 
-> **Copyright & Scope Notice:** This repository contains **100% original overlay source code** (`src/`, `native/`, `bridge/`, `stubs/`, `stubs-extra/`, `validation/`, and build/maintenance tooling). Decompiled third-party base APK assets (`work/`), prebuilt `.apk`/`.jar` binaries, signing keystores, and local `.env` files are intentionally excluded. See [SECURITY.md](SECURITY.md) and [Quick Start](#quick-start).
+> **Download & Repository Scope:** Ready-to-install signed APKs (with verified `SHA256SUMS.txt`) are published exclusively under **[GitHub Releases](https://github.com/Zewieee/liquid-launcher/releases/latest)**. This Git repository itself remains **100% source-only** (`src/`, `native/`, `bridge/`, `stubs/`, `stubs-extra/`, `validation/`, and build/maintenance tooling)—never committing `.apk`/`.jar` binaries, decompiled `work/` assets, signing keystores, or local `.env` files. See [SECURITY.md](SECURITY.md) and [Quick Start](#quick-start).
 
 ---
 

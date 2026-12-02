@@ -6,7 +6,8 @@
 
 [![CI Build & Security Audit](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml)
 [![Lyric Providers Health](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml)
-[![Version](https://img.shields.io/badge/release-v3.3--fix.160-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/release-v3.3--fix.160-0ea5e9?style=flat-square)](https://github.com/Zewieee/liquid-launcher/releases/latest)
+[![Download APK](https://img.shields.io/badge/Tải_APK-Android_TV-2563eb?style=flat-square&logo=android&logoColor=white)](https://github.com/Zewieee/liquid-launcher/releases/latest)
 [![Android API](https://img.shields.io/badge/Android_TV-API_26%2B-3ddc84?style=flat-square&logo=android&logoColor=white)](#yêu-cầu-môi-trường)
 [![Rust](https://img.shields.io/badge/Rust-1.85.1_(JNI)-f97316?style=flat-square&logo=rust&logoColor=white)](#kiến-trúc-hệ-thống)
 [![Page Size](https://img.shields.io/badge/ELF_Alignment-16_KB-6366f1?style=flat-square)](#tính-năng-nổi-bật)
@@ -25,7 +26,7 @@
 
 **Liquid Launcher** là lớp mở rộng giao diện cho launcher Android TV, tối ưu cho ngôn ngữ **kính mờ trong suốt Clear Glass không viền**, **thao tác remote D-pad trực quan**, **TV cấu hình RAM thấp (1.5–2 GB)** và **độ mượt 60fps**. Dự án gồm **104 lớp Java overlay**, **4 tệp mã nguồn Rust + C JNI không phụ thuộc crate ngoài**, **1 cầu nối `MediaSession` ADB** (tích hợp sẵn vào APK lẫn biên dịch độc lập), **28 stub API máy chủ** và **49 lớp kiểm thử** (**4** bộ host test thuần JVM + **42** bộ ART ngoại tuyến mặc định + **2** bộ kiểm thử trực tuyến tùy chọn; đạt **8,462/8,462** kiểm tra trên TV tại `v3.3-fix.160`).
 
-> **Lưu ý bản quyền & phạm vi:** Kho mã nguồn này chỉ chứa **100% mã nguồn gốc tự phát triển** (`src/`, `native/`, `bridge/`, `stubs/`, `stubs-extra/`, `validation/` và công cụ build/bảo trì). Thư mục giải mã APK gốc của bên thứ ba (`work/`), tệp `.apk`/`.jar` biên dịch sẵn, keystore ký số và `.env` cục bộ được loại trừ hoàn toàn. Xem thêm [SECURITY.md](SECURITY.md).
+> **Tải APK & Phạm vi kho mã nguồn:** Tệp APK cài sẵn (kèm `SHA256SUMS.txt` để đối chiếu) được phát hành riêng tại mục **[GitHub Releases](https://github.com/Zewieee/liquid-launcher/releases/latest)**. Bản thân kho Git này giữ **100% thuần mã nguồn gốc** (`src/`, `native/`, `bridge/`, `stubs/`, `stubs-extra/`, `validation/` và công cụ build/bảo trì)—tuyệt đối không đưa tệp `.apk`/`.jar`, thư mục `work/`, keystore ký số hay `.env` lên nhánh Git. Xem thêm [SECURITY.md](SECURITY.md).
 
 ---
 
