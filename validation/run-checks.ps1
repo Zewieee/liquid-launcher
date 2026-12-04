@@ -37,7 +37,7 @@ $names = @(
     'CheckRunner', 'MetadataCheck', 'MultiMediaCheck', 'DirectMediaCheck', 'GenericMediaCheck',
     'BitChordLyricsCheck', 'Fix140LyricsCheck', 'Fix141Check', 'Fix142Check', 'Fix143VisualizerCheck',
     'Fix144AccuracyCheck', 'Fix145OptimizeCheck', 'Fix146ImproveCheck', 'Fix147PlayClipCheck', 'Fix148MediaDiscoveryCheck', 'Fix149AuditCheck', 'Fix150Check', 'Fix151Check', 'Fix152Check', 'Fix153Check', 'Fix154Check',
-    'Fix155HostTest', 'Fix155Check', 'Fix156HostTest', 'Fix156Check', 'Fix157HostTest', 'Fix157Check', 'Fix158HostTest', 'Fix158Check', 'Fix159Check', 'Fix160Check',
+    'Fix155HostTest', 'Fix155Check', 'Fix156HostTest', 'Fix156Check', 'Fix157HostTest', 'Fix157Check', 'Fix158HostTest', 'Fix158Check', 'Fix159Check', 'Fix160Check', 'Fix161Check',
     'LiveParallelLyricsCheck', 'GalleryCheck',
     'SpotifyIdCheck', 'LiveMediaCheck', 'SourceChainCheck', 'ExtraSourcesCheck', 'RecordingCheck',
     'AggregateCheck', 'LatencyCheck', 'ProgressStateCheck', 'ProviderFormatCheck', 'CandidateCheck',
@@ -88,6 +88,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Bridge dex push failed' }
 
     $checks = @(
+        'local.launcherfix.Fix161Check',
         'local.launcherfix.Fix160Check',
         'local.launcherfix.Fix159Check',
         'local.launcherfix.Fix158Check',

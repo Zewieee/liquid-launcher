@@ -37,7 +37,7 @@ python scripts/check-maintenance.py --offline
    .\bridge\build.ps1
    .\validation\run-checks.ps1 -HostOnly
    ```
-4. If you have an Android TV test device, run all 42 default ART verification suites (and add pure-JVM or ART assertions for your change under `validation/`):
+4. If you have an Android TV test device, run all 43 default ART verification suites (and add pure-JVM or ART assertions for your change under `validation/`):
    ```powershell
    .\validation\run-checks.ps1 -Tv <your-tv-ip:5555>
    ```

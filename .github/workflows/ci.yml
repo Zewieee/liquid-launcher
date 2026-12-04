@@ -69,7 +69,7 @@ jobs:
           jar cf bridge/bridge.jar -C bridge/classes .
           "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --output bridge/dex bridge/bridge.jar
 
-          echo "4. Compiling 49 validation classes & running pure-JVM host tests..."
+          echo "4. Compiling 50 validation classes & running pure-JVM host tests..."
           find validation -name '*.java' > build/validation.list
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:build/stubs.jar:build/loader.jar:bridge/bridge.jar:$LIBS_CP" -d validation/classes @build/validation.list
           for t in Fix155HostTest Fix156HostTest Fix157HostTest Fix158HostTest; do

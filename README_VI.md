@@ -6,7 +6,7 @@
 
 [![CI Build & Security Audit](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml)
 [![Lyric Providers Health](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml)
-[![Version](https://img.shields.io/badge/release-v3.3--fix.160-0ea5e9?style=flat-square)](https://github.com/Zewieee/liquid-launcher/releases/latest)
+[![Version](https://img.shields.io/badge/release-v3.3--fix.161-0ea5e9?style=flat-square)](https://github.com/Zewieee/liquid-launcher/releases/latest)
 [![Download APK](https://img.shields.io/badge/Tải_APK-Android_TV-2563eb?style=flat-square&logo=android&logoColor=white)](https://github.com/Zewieee/liquid-launcher/releases/latest)
 [![Android API](https://img.shields.io/badge/Android_TV-API_26%2B-3ddc84?style=flat-square&logo=android&logoColor=white)](#yêu-cầu-môi-trường)
 [![Rust](https://img.shields.io/badge/Rust-1.85.1_(JNI)-f97316?style=flat-square&logo=rust&logoColor=white)](#kiến-trúc-hệ-thống)
@@ -24,7 +24,7 @@
 
 ## Tổng quan
 
-**Liquid Launcher** là lớp mở rộng giao diện cho launcher Android TV, tối ưu cho ngôn ngữ **kính mờ trong suốt Clear Glass không viền**, **thao tác remote D-pad trực quan**, **TV cấu hình RAM thấp (1.5–2 GB)** và **độ mượt 60fps**. Dự án gồm **104 lớp Java overlay**, **4 tệp mã nguồn Rust + C JNI không phụ thuộc crate ngoài**, **1 cầu nối `MediaSession` ADB** (tích hợp sẵn vào APK lẫn biên dịch độc lập), **28 stub API máy chủ** và **49 lớp kiểm thử** (**4** bộ host test thuần JVM + **42** bộ ART ngoại tuyến mặc định + **2** bộ kiểm thử trực tuyến tùy chọn; đạt **8,462/8,462** kiểm tra trên TV tại `v3.3-fix.160`).
+**Liquid Launcher** là lớp mở rộng giao diện cho launcher Android TV, tối ưu cho ngôn ngữ **kính mờ trong suốt Clear Glass không viền**, **thao tác remote D-pad trực quan**, **TV cấu hình RAM thấp (1.5–2 GB)** và **độ mượt 60fps**. Dự án gồm **104 lớp Java overlay**, **4 tệp mã nguồn Rust + C JNI không phụ thuộc crate ngoài**, **1 cầu nối `MediaSession` ADB** (tích hợp sẵn vào APK lẫn biên dịch độc lập), **28 stub API máy chủ** và **50 lớp kiểm thử** (**4** bộ host test thuần JVM + **43** bộ ART ngoại tuyến mặc định + **2** bộ kiểm thử trực tuyến tùy chọn; đạt **8,496/8,496** kiểm tra trên TV tại `v3.3-fix.161`).
 
 > **Tải APK & Phạm vi kho mã nguồn:** Tệp APK cài sẵn (kèm `SHA256SUMS.txt` để đối chiếu) được phát hành riêng tại mục **[GitHub Releases](https://github.com/Zewieee/liquid-launcher/releases/latest)**. Bản thân kho Git này giữ **100% thuần mã nguồn gốc** (`src/`, `native/`, `bridge/`, `stubs/`, `stubs-extra/`, `validation/` và công cụ build/bảo trì)—tuyệt đối không đưa tệp `.apk`/`.jar`, thư mục `work/`, keystore ký số hay `.env` lên nhánh Git. Xem thêm [SECURITY.md](SECURITY.md).
 
@@ -39,7 +39,7 @@
 
 ### Sân khấu Popup Nhạc 60fps & Lời bài hát đồng bộ (Visualizer 28 cột `MODE_STAGE`)
 ![Liquid Launcher Music Stage Popup](docs/screenshots/music-stage.jpg)
-*Ghi chú: Ảnh chụp từ bản v3.3 trước đó; từ `v3.3-fix.157`–`fix.160`, sân khấu nhạc đã được tối giản thành cột lời tràn cao không viền, 1 hàng nút điều khiển duy nhất phía dưới, 3 chế độ hiển thị (`Kính mờ` / `Đĩa than` / `Hạt sáng`) và nền blur giữ sáng 1:1 không làm tối ảnh.*
+*Ghi chú: Ảnh chụp từ bản v3.3 trước đó; từ `v3.3-fix.157`–`fix.161`, sân khấu nhạc đã được tối giản thành cột lời tràn cao không viền (không hiện chữ trạng thái chờ/thiếu lời), 1 hàng nút điều khiển duy nhất phía dưới, 3 chế độ hiển thị (`Kính mờ` / `Đĩa than` / `Hạt sáng`), nền blur giữ sáng 1:1 không làm tối ảnh và chữ/điều khiển tự chuyển màu đen trên nền trắng.*
 
 ### Trung tâm điều khiển Clear Glass (Làm mờ nền trực tiếp bằng Rust/JNI)
 ![Liquid Launcher Control Center](docs/screenshots/control-center.jpg)
@@ -99,7 +99,8 @@
   - **Kính mờ (`Glass`):** Hòa tan ảnh bìa sang nền mờ gọn nhẹ (`0` chi phí vẽ lớp phủ).
   - **Đĩa than (`Vinyl`):** Toàn nền mờ kèm đĩa than xoay mượt có nhãn ảnh bìa ở tâm và cần gạt đĩa chuyển động thực (tự dừng về `0%` CPU khi tạm dừng).
   - **Hạt sáng (`Drift`):** Hòa tan ảnh bìa kèm vòng sáng thở và 36 hạt bokeh lơ lửng tránh che cột lời.
-- **Điều khiển 1 hàng gọn gàng (`MiniPlayer`):** Toàn bộ 6 nút điều khiển nằm gọn trên 1 hàng ngang D-pad phía dưới (`Bài trước · Phát/Tạm dừng · Bài sau · Nguồn ▾ · ✦ Kiểu nền · ↗ Mở app`), phần trên ảnh bìa hoàn toàn thoáng sạch (nút cầu nối tự ẩn `View.GONE` sau khi duyệt bền vững), còn cột phải dành trọn chiều cao cho lời bài hát (`bottomClear = 12dp`).
+- **Tự động đổi chữ & điều khiển sang màu đen trên nền sáng/trắng (`MusicBackdropView`, `MiniPlayer`, `RubyLyricsView`, `MusicVisualizerView`):** Đo độc lập độ sáng cảm nhận Rec.709 (`LIGHT_BG_LUMA_THRESHOLD = 168f`) cho góc dưới trái HUD và cột lời phải (ước lượng ngay `0 ms` khi đổi bài + xác thực trên bitmap nền thật). Khi bài hát có bìa sáng hoặc nền trắng, toàn bộ lời bài hát, Romaji, shader quét karaoke theo từ, tiêu đề/nghệ sĩ, thanh tiến trình, nút điều khiển, nền focus và 28 cột visualizer tự chuyển sang đen đậm (`#0E1014`) kèm viền sáng mảnh.
+- **Điều khiển 1 hàng gọn gàng & không rác trạng thái (`MiniPlayer`, `RubyLyricsView`):** Toàn bộ 6 nút điều khiển nằm gọn trên 1 hàng ngang D-pad phía dưới (`Bài trước · Phát/Tạm dừng · Bài sau · Nguồn ▾ · ✦ Kiểu nền · ↗ Mở app`), phần trên ảnh bìa hoàn toàn thoáng sạch (nút cầu nối tự ẩn `View.GONE` sau khi duyệt bền vững), còn cột phải dành trọn chiều cao cho lời bài hát (`bottomClear = 12dp`) và để trống sạch không vẽ chữ `"Đang tìm lời…"` / `"Chưa tải được lời bài hát"` khi chưa có lời.
 - **Visualizer 60fps không cần quyền micro (`MusicVisualizerView`):** `MODE_DOCK` (4 viên kính phát sáng trên Dock) và `MODE_STAGE` (dải lụa ánh sáng 2 lớp + 28 cột kính đối xứng đổi màu theo ảnh bìa), tự dừng khi tắt nhạc hoặc rời màn hình.
 
 ### 5. Lời bài hát song song 7 nguồn thích ứng, Karaoke trung thực & Romaji dưới chữ
@@ -229,7 +230,7 @@ Trên TV, bạn có thể bật cầu nối trực tiếp không cần PC qua n�
 
 ## Kiểm thử & Xác minh trên thiết bị
 
-Dự án đi kèm **4 bộ kiểm thử host thuần JVM** (chạy ngay trên máy tính không cần TV) và **42 bộ kiểm thử ART mặc định** chạy trực tiếp trên Android TV (tự dọn `/data/local/tmp` sau khi xong):
+Dự án đi kèm **4 bộ kiểm thử host thuần JVM** (chạy ngay trên máy tính không cần TV) và **43 bộ kiểm thử ART mặc định** chạy trực tiếp trên Android TV (tự dọn `/data/local/tmp` sau khi xong):
 
 ```powershell
 # 1. Quét vệ sinh & bảo mật ngoại tuyến (0 rò rỉ, 0 tệp nhị phân cấm)
@@ -242,7 +243,7 @@ python scripts/check-maintenance.py --offline
 # 3. Chạy 4 bộ host test thuần JVM (Fix155HostTest..Fix158HostTest, không cần TV)
 .\validation\run-checks.ps1 -HostOnly
 
-# 4. Chạy đủ 4 bộ host test + 42 bộ ART ngoại tuyến trên Android TV
+# 4. Chạy đủ 4 bộ host test + 43 bộ ART ngoại tuyến trên Android TV
 .\validation\run-checks.ps1 -Tv 192.168.1.100:5555
 
 # Tùy chọn: kiểm tra trực tiếp MediaSession TV hoặc 7 nguồn lời trực tuyến
@@ -252,7 +253,7 @@ python scripts/check-maintenance.py --offline
 
 ### Tự động hóa CI & Giám sát nguồn lời
 
-- **CI Build & Quét bảo mật ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Chạy trên mỗi push và Pull Request để kiểm tra rò rỉ bí mật/tệp nhị phân (`scripts/check-maintenance.py --offline`), xác minh SHA-256 thư viện Maven, biên dịch **104** lớp Java overlay + cầu nối + **49** lớp kiểm thử với Android API 35, chạy trực tiếp **4** bộ host test thuần JVM (`Fix155HostTest`–`Fix158HostTest`), đóng gói D8 DEX + từ điển Kuromoji và chạy `cargo check --locked` trên Rust `1.85.1`.
+- **CI Build & Quét bảo mật ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Chạy trên mỗi push và Pull Request để kiểm tra rò rỉ bí mật/tệp nhị phân (`scripts/check-maintenance.py --offline`), xác minh SHA-256 thư viện Maven, biên dịch **104** lớp Java overlay + cầu nối + **50** lớp kiểm thử với Android API 35, chạy trực tiếp **4** bộ host test thuần JVM (`Fix155HostTest`–`Fix158HostTest`), đóng gói D8 DEX + từ điển Kuromoji và chạy `cargo check --locked` trên Rust `1.85.1`.
 - **Giám sát nguồn lời hàng tuần ([`.github/workflows/provider-health.yml`](.github/workflows/provider-health.yml)):** Tự động kiểm tra tình trạng và độ trễ các API lời bài hát HTTPS vào mỗi thứ Hai (và chạy thủ công bất cứ lúc nào qua `workflow_dispatch`), hoặc chạy tại máy:
   ```powershell
   python scripts/check-maintenance.py

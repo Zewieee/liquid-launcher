@@ -50,7 +50,76 @@ final class MusicBackdropView extends View {
     static final float COVER_FADE_START_FRAC = 0.62f;
     static final float RIGHT_VEIL_START_FRAC = 0.50f;
     static final boolean ATMO_ZERO_DARKENING = true;
+    static final float LIGHT_BG_LUMA_THRESHOLD = 168f;
     private static final int DISSOLVE_STOPS = 21;
+
+    interface LumaListener {
+        void onBackdropLuma(float leftLuma, float rightLuma);
+    }
+
+    static boolean isLightBackdropLuma(float luma) {
+        return luma >= LIGHT_BG_LUMA_THRESHOLD;
+    }
+
+    static float pixelLuma(int argb) {
+        int r = (argb >> 16) & 255;
+        int g = (argb >> 8) & 255;
+        int b = argb & 255;
+        return 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    }
+
+    private static float sampleGridLuma(Bitmap bmp, int w, int h,
+                                        float x0Frac, float x1Frac,
+                                        float y0Frac, float y1Frac,
+                                        int cols, int rows) {
+        double sum = 0.0;
+        int count = 0;
+        for (int r = 0; r < rows; r++) {
+            float yf = rows == 1 ? (y0Frac + y1Frac) * 0.5f : y0Frac + (y1Frac - y0Frac) * (r / (float) (rows - 1));
+            int y = Math.max(0, Math.min(h - 1, Math.round(yf * (h - 1))));
+            for (int c = 0; c < cols; c++) {
+                float xf = cols == 1 ? (x0Frac + x1Frac) * 0.5f : x0Frac + (x1Frac - x0Frac) * (c / (float) (cols - 1));
+                int x = Math.max(0, Math.min(w - 1, Math.round(xf * (w - 1))));
+                sum += pixelLuma(bmp.getPixel(x, y));
+                count++;
+            }
+        }
+        return count > 0 ? (float) (sum / count) : 0f;
+    }
+
+    /** Fast, zero-allocation region brightness estimate for instant 0ms ink switching on track change. */
+    static void estimateRegionLumas(Bitmap art, boolean atmosphereOnly, float[] outLeftRight) {
+        if (outLeftRight == null || outLeftRight.length < 2) return;
+        if (art == null || art.isRecycled() || art.getWidth() <= 0 || art.getHeight() <= 0) {
+            outLeftRight[0] = 0f;
+            outLeftRight[1] = 0f;
+            return;
+        }
+        int w = art.getWidth(), h = art.getHeight();
+        float left = sampleGridLuma(art, w, h, 0.04f, 0.56f, 0.54f, 0.96f, 8, 6);
+        float right = sampleGridLuma(art, w, h, 0.46f, 0.96f, 0.14f, 0.86f, 8, 8);
+        if (atmosphereOnly) {
+            float global = (left + right) * 0.5f;
+            outLeftRight[0] = left * 0.65f + global * 0.35f;
+            outLeftRight[1] = right * 0.65f + global * 0.35f;
+        } else {
+            outLeftRight[0] = left;
+            outLeftRight[1] = right;
+        }
+    }
+
+    /** Exact perceived luma measurement on the real composed backdrop behind left-bottom HUD & right lyrics. */
+    static void measureComposedLumas(Bitmap composed, float[] outLeftRight) {
+        if (outLeftRight == null || outLeftRight.length < 2) return;
+        if (composed == null || composed.isRecycled() || composed.getWidth() <= 0 || composed.getHeight() <= 0) {
+            outLeftRight[0] = 0f;
+            outLeftRight[1] = 0f;
+            return;
+        }
+        int w = composed.getWidth(), h = composed.getHeight();
+        outLeftRight[0] = sampleGridLuma(composed, w, h, 0.04f, 0.54f, 0.54f, 0.96f, 8, 6);
+        outLeftRight[1] = sampleGridLuma(composed, w, h, 0.60f, 0.96f, 0.14f, 0.86f, 8, 8);
+    }
 
     private static final int[] DISSOLVE_COLORS = new int[DISSOLVE_STOPS];
     private static final float[] DISSOLVE_POSITIONS = new float[DISSOLVE_STOPS];
@@ -111,6 +180,8 @@ final class MusicBackdropView extends View {
     private static String sCachedRevision = "";
     private static Bitmap sCachedComposed;
     private static WallpaperTheme.Tone sCachedTone;
+    private static float sCachedLeftLuma;
+    private static float sCachedRightLuma;
 
     static boolean hasCachedBackdrop(String revision) {
         return revision != null && !revision.isEmpty()
@@ -139,11 +210,18 @@ final class MusicBackdropView extends View {
     }
 
     private static void putCacheMain(String revision, Bitmap built, WallpaperTheme.Tone tone) {
+        putCacheMain(revision, built, tone, 0f, 0f);
+    }
+
+    private static void putCacheMain(String revision, Bitmap built, WallpaperTheme.Tone tone,
+                                     float leftLuma, float rightLuma) {
         if (revision == null || revision.isEmpty() || built == null || built.isRecycled()) return;
         Bitmap old = sCachedComposed;
         sCachedRevision = revision;
         sCachedComposed = built;
         sCachedTone = tone;
+        sCachedLeftLuma = leftLuma;
+        sCachedRightLuma = rightLuma;
         if (old != null && old != built) {
             recycleIfUnused(old);
         }
@@ -154,6 +232,8 @@ final class MusicBackdropView extends View {
         sCachedRevision = "";
         sCachedComposed = null;
         sCachedTone = null;
+        sCachedLeftLuma = 0f;
+        sCachedRightLuma = 0f;
         if (old != null) {
             recycleIfUnused(old);
         }
@@ -173,6 +253,8 @@ final class MusicBackdropView extends View {
                     sCachedRevision = "";
                     sCachedComposed = null;
                     sCachedTone = null;
+                    sCachedLeftLuma = 0f;
+                    sCachedRightLuma = 0f;
                 }
             }
         }
@@ -192,6 +274,9 @@ final class MusicBackdropView extends View {
     private final AtomicInteger requestSeq = new AtomicInteger();
 
     private WallpaperTheme.Tone tone;
+    private LumaListener lumaListener;
+    private float composedLeftLuma, composedRightLuma;
+    private float deferredLeftLuma, deferredRightLuma;
     private boolean atmosphereOnly;
     private String sourceRevision = "";
     private boolean sourceFullRes;
@@ -234,6 +319,19 @@ final class MusicBackdropView extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
+    void setLumaListener(LumaListener listener) {
+        this.lumaListener = listener;
+    }
+
+    private void notifyLuma(float leftLuma, float rightLuma) {
+        composedLeftLuma = leftLuma;
+        composedRightLuma = rightLuma;
+        LumaListener listener = lumaListener;
+        if (listener != null) {
+            listener.onBackdropLuma(leftLuma, rightLuma);
+        }
+    }
+
     void setEntranceActive(boolean active) {
         if (entranceActive == active) return;
         entranceActive = active;
@@ -242,6 +340,8 @@ final class MusicBackdropView extends View {
             String rev = deferredRevision;
             boolean full = deferredFullRes;
             boolean anim = deferredAnimate;
+            float leftL = deferredLeftLuma;
+            float rightL = deferredRightLuma;
             deferredComposed = null;
             deferredRevision = "";
             deferredFullRes = false;
@@ -249,8 +349,9 @@ final class MusicBackdropView extends View {
             composedRevision = rev;
             composedFullRes = full;
             commitComposed(ready, anim);
+            notifyLuma(leftL, rightL);
             if (full && !rev.isEmpty()) {
-                putCacheMain(rev, ready, tone);
+                putCacheMain(rev, ready, tone, leftL, rightL);
             }
         }
     }
@@ -275,6 +376,8 @@ final class MusicBackdropView extends View {
         String key = cacheKeyFor(sourceRevision, enabled);
         if (!key.isEmpty() && hasCachedBackdrop(key)) {
             Bitmap cached = sCachedComposed;
+            float cachedL = sCachedLeftLuma;
+            float cachedR = sCachedRightLuma;
             requestSeq.incrementAndGet();
             pendingGen = -1;
             recycleDeferred();
@@ -283,6 +386,7 @@ final class MusicBackdropView extends View {
             composedAtmosphereOnly = enabled;
             composedGen = sourceGen;
             commitComposed(cached, allowCrossfade && composed != null);
+            notifyLuma(cachedL, cachedR);
             return;
         }
         animateNextChange = allowCrossfade && composed != null && getWidth() > 0 && getHeight() > 0;
@@ -299,6 +403,8 @@ final class MusicBackdropView extends View {
         if (!cacheKey.isEmpty() && hasCachedBackdrop(cacheKey)) {
             Bitmap cached = sCachedComposed;
             WallpaperTheme.Tone cachedT = sCachedTone;
+            float cachedL = sCachedLeftLuma;
+            float cachedR = sCachedRightLuma;
             if (cachedT != null) tone = cachedT;
             requestSeq.incrementAndGet();
             pendingGen = -1;
@@ -326,13 +432,18 @@ final class MusicBackdropView extends View {
                     deferredRevision = cacheKey;
                     deferredFullRes = true;
                     deferredAnimate = shouldFade;
+                    deferredLeftLuma = cachedL;
+                    deferredRightLuma = cachedR;
                 } else {
                     composedRevision = cacheKey;
                     composedFullRes = true;
                     composedAtmosphereOnly = atmosphereOnly;
                     composedGen = sourceGen;
                     commitComposed(cached, shouldFade);
+                    notifyLuma(cachedL, cachedR);
                 }
+            } else {
+                notifyLuma(cachedL, cachedR);
             }
             return;
         }
@@ -374,6 +485,7 @@ final class MusicBackdropView extends View {
                 composedW = composedH = 0;
                 recycleIfUnused(old);
             }
+            notifyLuma(0f, 0f);
             invalidate();
             return;
         }
@@ -446,6 +558,7 @@ final class MusicBackdropView extends View {
 
     void release() {
         released = true;
+        lumaListener = null;
         entranceActive = false;
         hasDrawnIdle = false;
         requestSeq.incrementAndGet();
@@ -544,6 +657,10 @@ final class MusicBackdropView extends View {
                 ? buildAtmosphereComposedOffThread(art, targetW, targetH, seq, requestSeq)
                 : buildComposedOffThread(art, targetW, targetH, seq, requestSeq);
             if (built == null) return;
+            final float[] lumas = new float[2];
+            measureComposedLumas(built, lumas);
+            final float leftLuma = lumas[0];
+            final float rightLuma = lumas[1];
             Handler mh = mainHandler();
             if (mh == null) {
                 if (!built.isRecycled()) built.recycle();
@@ -560,6 +677,8 @@ final class MusicBackdropView extends View {
                     deferredComposed = built;
                     deferredRevision = rev;
                     deferredFullRes = fullRes;
+                    deferredLeftLuma = leftLuma;
+                    deferredRightLuma = rightLuma;
                     composedGen = artGen;
                     composedAtmosphereOnly = atmoOnly;
                     deferredAnimate = true;
@@ -571,8 +690,9 @@ final class MusicBackdropView extends View {
                 composedAtmosphereOnly = atmoOnly;
                 boolean fadeFromShownIdle = composed == null && hasDrawnIdle && !entranceActive;
                 commitComposed(built, shouldCrossfade || fadeFromShownIdle);
+                notifyLuma(leftLuma, rightLuma);
                 if (fullRes && !rev.isEmpty()) {
-                    putCacheMain(rev, built, tone);
+                    putCacheMain(rev, built, tone, leftLuma, rightLuma);
                 }
             });
         });

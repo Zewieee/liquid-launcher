@@ -2,6 +2,16 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.161] - 2026-12-04
+
+### Clean Empty Lyrics Stage & Adaptive Dark Ink on Bright/White Song Backgrounds
+- **Remove Lyrics Status Placeholder Text (`RubyLyricsView`):**
+  - Removed `statusMessage()` (`Finding lyrics…`, `Lyrics unavailable`, `No synced lyrics found`, `Instrumental`, `Play a track to see lyrics`) and `Waiting for playback position` placeholders; when no lyrics are present, the right lyrics stage draws `0` pixels cleanly.
+- **Adaptive Dark-on-Light Foreground Ink (`MusicBackdropView`, `RubyLyricsView`, `MusicVisualizerView`, `MiniPlayer`):**
+  - Added Rec.709 region brightness evaluation (`LIGHT_BG_LUMA_THRESHOLD = 168f`) independently for the bottom-left HUD and right lyrics column (`estimateRegionLumas` at `0 ms` on track/style change + exact `measureComposedLumas` off the real rendered backdrop across `Glass`, `Drift`, and `Vinyl`).
+  - Automatically switches synced lyrics, Romaji, plain lyrics, word-sweep karaoke gradient shaders (`jpSweepDark`/`roSweepDark`), spotlight, title, artist, timestamps, `Timeline`, transport `Glyph` icons, bottom/bridge pills, dark-glass focus washes, and the 28-capsule `MusicVisualizerView` to deep black (`#0E1014`) with crisp light halos whenever the background is bright or white.
+- **Verification:** Added `Fix161Check` (`34` Skia pixel & reflection cases) — **43/43** default ART suites (**8,472** assertions) + `LiveMediaCheck` (**24**) = **8,496/8,496** assertions passing on TV.
+
 ## [3.3-fix.160] - 2026-12-02
 
 ### Zero-Darkening 1:1 Music Stage Blur & Crisp Lyrics Text Shadows

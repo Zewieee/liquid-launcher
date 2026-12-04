@@ -6,7 +6,7 @@
 
 [![CI Build & Security Audit](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/ci.yml)
 [![Lyric Providers Health](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml/badge.svg)](https://github.com/Zewieee/liquid-launcher/actions/workflows/provider-health.yml)
-[![Version](https://img.shields.io/badge/release-v3.3--fix.160-0ea5e9?style=flat-square)](https://github.com/Zewieee/liquid-launcher/releases/latest)
+[![Version](https://img.shields.io/badge/release-v3.3--fix.161-0ea5e9?style=flat-square)](https://github.com/Zewieee/liquid-launcher/releases/latest)
 [![Download APK](https://img.shields.io/badge/Download-APK_(Android_TV)-2563eb?style=flat-square&logo=android&logoColor=white)](https://github.com/Zewieee/liquid-launcher/releases/latest)
 [![Android API](https://img.shields.io/badge/Android_TV-API_26%2B-3ddc84?style=flat-square&logo=android&logoColor=white)](#prerequisites)
 [![Rust](https://img.shields.io/badge/Rust-1.85.1_(JNI)-f97316?style=flat-square&logo=rust&logoColor=white)](#architecture)
@@ -24,7 +24,7 @@
 
 ## Overview
 
-**Liquid Launcher** is an Android TV launcher overlay engineered for **frameless translucent Clear Glass**, **remote D-pad ergonomics**, **low-RAM living-room hardware (1.5–2 GB TVs)**, and **60fps fluidity**. It combines **104 Java overlay modules**, a **zero-dependency Rust + C JNI engine (`4` native source files)**, a **bundled + standalone public `MediaSession` ADB bridge**, **28 host API stubs**, and **49 verification classes** (**4** pure-JVM host suites + **42** default on-device ART suites + **2** opt-in live suites; **8,462/8,462** assertions passing on TV as of `v3.3-fix.160`).
+**Liquid Launcher** is an Android TV launcher overlay engineered for **frameless translucent Clear Glass**, **remote D-pad ergonomics**, **low-RAM living-room hardware (1.5–2 GB TVs)**, and **60fps fluidity**. It combines **104 Java overlay modules**, a **zero-dependency Rust + C JNI engine (`4` native source files)**, a **bundled + standalone public `MediaSession` ADB bridge**, **28 host API stubs**, and **50 verification classes** (**4** pure-JVM host suites + **43** default on-device ART suites + **2** opt-in live suites; **8,496/8,496** assertions passing on TV as of `v3.3-fix.161`).
 
 > **Download & Repository Scope:** Ready-to-install signed APKs (with verified `SHA256SUMS.txt`) are published exclusively under **[GitHub Releases](https://github.com/Zewieee/liquid-launcher/releases/latest)**. This Git repository itself remains **100% source-only** (`src/`, `native/`, `bridge/`, `stubs/`, `stubs-extra/`, `validation/`, and build/maintenance tooling)—never committing `.apk`/`.jar` binaries, decompiled `work/` assets, signing keystores, or local `.env` files. See [SECURITY.md](SECURITY.md) and [Quick Start](#quick-start).
 
@@ -39,7 +39,7 @@
 
 ### 60fps Music Stage Popup & Synced Japanese Lyrics (`MODE_STAGE` 28-Capsule Visualizer)
 ![Liquid Launcher Music Stage Popup](docs/screenshots/music-stage.jpg)
-*Note: Captured on an earlier v3.3 build; `v3.3-fix.157`–`fix.160` further simplified the stage to a borderless full-height lyrics column, single bottom control row, 3 stage modes (`Glass` / `Vinyl` / `Drift`), and zero-darkening 1:1 artwork blur.*
+*Note: Captured on an earlier v3.3 build; `v3.3-fix.157`–`fix.161` further simplified the stage to a borderless full-height lyrics column (with zero status placeholder text), single bottom control row, 3 stage modes (`Glass` / `Vinyl` / `Drift`), zero-darkening 1:1 artwork blur, and adaptive dark ink on bright/white covers.*
 
 ### Clear Glass Control Center (Native Rust Blurred Backdrop)
 ![Liquid Launcher Control Center](docs/screenshots/control-center.jpg)
@@ -99,7 +99,8 @@
   - **Glass:** Clean cover-to-blur dissolve (`0` overlay draw cost).
   - **Vinyl:** Full blurred atmosphere + spinning turntable record with album center label and pivoting tonearm (settles to `0%` idle CPU when paused).
   - **Drift:** Cover dissolve + breathing glass halo rings and 36 floating bokeh motes that clear the lyrics corridor.
-- **Clean Single-Row Controls (`MiniPlayer`):** One horizontal D-pad action row (`Previous · Play/Pause · Next · Source ▾ · ✦ Style · ↗ Open app`), a clean top area over the artwork (with the conditional bridge pill auto-hiding `View.GONE` once persistently authorized), and a full-height borderless lyrics column (`bottomClear = 12dp`).
+- **Adaptive Dark Ink on Bright/White Covers (`MusicBackdropView`, `MiniPlayer`, `RubyLyricsView`, `MusicVisualizerView`):** Independently measures Rec.709 perceived luminance (`LIGHT_BG_LUMA_THRESHOLD = 168f`) for the bottom-left HUD and right lyrics column (with instant `0 ms` region estimation + exact post-compose pixel verification). On bright or white covers, lyrics, Romaji, karaoke word-sweep shaders, title/artist, timeline, transport glyphs, pills, focus washes, and the 28-capsule visualizer automatically switch to crisp deep black (`#0E1014`) with a subtle light halo.
+- **Clean Single-Row Controls & Zero Placeholder Clutter (`MiniPlayer`, `RubyLyricsView`):** One horizontal D-pad action row (`Previous · Play/Pause · Next · Source ▾ · ✦ Style · ↗ Open app`), a clean top area over the artwork (with the conditional bridge pill auto-hiding `View.GONE` once persistently authorized), and a full-height borderless lyrics column (`bottomClear = 12dp`) that draws zero `"Finding lyrics…"` / `"Lyrics unavailable"` status text when no lyrics are present.
 - **60fps Zero-Permission Visualizer (`MusicVisualizerView`):** `MODE_DOCK` (4 backlit translucent capsules) and `MODE_STAGE` (dual-layer silk aura ribbon + 28 symmetric floating glass capsules tinted to album art). Requires **zero `RECORD_AUDIO` permission** and auto-pauses when playback stops or the view leaves screen.
 
 ### 5. 7-Source Adaptive Parallel Lyrics, Honest Karaoke & Japanese Romaji
@@ -197,7 +198,7 @@ liquid-launcher/
 ├── stubs/ & stubs-extra/ # 28 compile-time API stubs for the host launcher layer
 ├── libs/checksums.json   # Pinned SHA-256 digests for Kuromoji & SnakeYAML jars
 ├── scripts/              # env.ps1 (.env loader), fetch-libs.ps1 (verified downloader), check-maintenance.py (audit & provider health)
-├── validation/           # 49 validation classes (CheckRunner, 4 pure-JVM host suites, 42 default ART suites, 2 opt-in live suites)
+├── validation/           # 50 validation classes (CheckRunner, 4 pure-JVM host suites, 43 default ART suites, 2 opt-in live suites)
 ├── package-reading.py    # SHA-256 verifier & Kuromoji 8-file dictionary packager
 ├── build.ps1             # Parameterized build script (-CompileOnly, -SkipNative, or full signed APK)
 ├── .env.example          # Local configuration template (copy to gitignored .env)
@@ -266,7 +267,7 @@ Once installed, the launcher can self-start the bundled bridge via its one-time 
 
 ## Testing & On-Device Verification
 
-Liquid Launcher ships with **4 pure-JVM host unit test suites** (no Android TV required) and **42 default on-device ART verification suites** (plus opt-in `-Live` media and `-LiveLyrics` network checks). On-device suites execute via `app_process` and automatically clean up `/data/local/tmp` when done:
+Liquid Launcher ships with **4 pure-JVM host unit test suites** (no Android TV required) and **43 default on-device ART verification suites** (plus opt-in `-Live` media and `-LiveLyrics` network checks). On-device suites execute via `app_process` and automatically clean up `/data/local/tmp` when done:
 
 ```powershell
 # 1. Offline security hygiene check (0 leaks, 0 forbidden binaries)
@@ -279,7 +280,7 @@ python scripts/check-maintenance.py --offline
 # 3. Run pure-JVM host suites (no TV required: Fix155HostTest..Fix158HostTest)
 .\validation\run-checks.ps1 -HostOnly
 
-# 4. Run all 4 pure-JVM host suites + 42 offline ART suites on Android TV
+# 4. Run all 4 pure-JVM host suites + 43 offline ART suites on Android TV
 .\validation\run-checks.ps1 -Tv 192.168.1.100:5555
 
 # Optional: include live TV MediaSession check or live parallel lyrics check
@@ -289,7 +290,7 @@ python scripts/check-maintenance.py --offline
 
 ### Continuous Integration & Upstream Health
 
-- **CI Build & Security Audit ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Runs on every push and pull request to verify zero leaked secrets/binaries (`scripts/check-maintenance.py --offline`), fetch and SHA-256 verify Maven libraries, compile all **104** Java overlay modules + bundled/standalone bridge + **49** validation classes against Android API 35, execute all **4** pure-JVM host test suites (`Fix155HostTest`–`Fix158HostTest`), package D8 DEX archives + Kuromoji dictionary resources, and run `cargo check --locked` on Rust `1.85.1`.
+- **CI Build & Security Audit ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Runs on every push and pull request to verify zero leaked secrets/binaries (`scripts/check-maintenance.py --offline`), fetch and SHA-256 verify Maven libraries, compile all **104** Java overlay modules + bundled/standalone bridge + **50** validation classes against Android API 35, execute all **4** pure-JVM host test suites (`Fix155HostTest`–`Fix158HostTest`), package D8 DEX archives + Kuromoji dictionary resources, and run `cargo check --locked` on Rust `1.85.1`.
 - **Weekly Lyric Provider Health Monitor ([`.github/workflows/provider-health.yml`](.github/workflows/provider-health.yml)):** Probes upstream public HTTPS lyric endpoints every Monday (and on manual `workflow_dispatch`) and publishes a latency/status summary. Run locally anytime with:
   ```powershell
   python scripts/check-maintenance.py

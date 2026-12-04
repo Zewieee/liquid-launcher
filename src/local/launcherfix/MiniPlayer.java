@@ -50,6 +50,7 @@ import java.util.ArrayList;
 public final class MiniPlayer {
     public static final String TAG = "dock_mini_player";
     static final int ARTWORK_DECODE_CAP = 768;
+    static final int DARK_INK_COLOR = 0xff0e1014;
     static final int BRIDGE_BTN_HIDDEN = 0;
     static final int BRIDGE_BTN_ENABLE = 1;
     static final int BRIDGE_BTN_PERSIST = 2;
@@ -150,7 +151,9 @@ public final class MiniPlayer {
         final Timeline timeline;
         final RubyLyricsView rubyStage;
         final ScrollView plainScroll;
+        final GradientDrawable plainFocusBg;
         final RubyLyricsView.Plain plainView;
+        final float[] lumaScratch = new float[2];
 
         final SpotifyMetadata metadata;
         final LiveLyrics lyrics;
@@ -166,6 +169,9 @@ public final class MiniPlayer {
 
         WallpaperTheme.Tone baseTone;
         WallpaperTheme.Tone activeTone;
+        android.graphics.Bitmap currentArtBitmap;
+        boolean leftDarkInk;
+        boolean rightDarkInk;
         SpotifyMetadata.Response currentMedia;
         String activeSourcePackage = "";
         int stageStyle;
@@ -297,6 +303,14 @@ public final class MiniPlayer {
             stageStyle = MusicStageEffectView.loadSavedStyle(owner);
             backdrop = new MusicBackdropView(owner, dp, baseTone);
             backdrop.setAtmosphereOnly(MusicStageEngine.usesAtmosphereOnly(stageStyle), false);
+            backdrop.setLumaListener((leftLuma, rightLuma) -> {
+                if (!closed) {
+                    applyAdaptiveInk(
+                        MusicBackdropView.isLightBackdropLuma(leftLuma),
+                        MusicBackdropView.isLightBackdropLuma(rightLuma)
+                    );
+                }
+            });
             panel.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
 
             // 1b. Optional Liquid Glass stage visual layer (Vinyl / Luminous Drift).
@@ -452,7 +466,7 @@ public final class MiniPlayer {
             plainScroll.setPadding(px(4), px(12), px(4), px(16));
             plainScroll.setVisibility(View.GONE);
             StateListDrawable plainFocus = new StateListDrawable();
-            GradientDrawable plainFocusBg = new GradientDrawable();
+            plainFocusBg = new GradientDrawable();
             plainFocusBg.setColor(0x14ffffff);
             plainFocusBg.setCornerRadius(px(12));
             plainFocus.addState(new int[]{android.R.attr.state_focused}, plainFocusBg);
@@ -549,9 +563,16 @@ public final class MiniPlayer {
                 activeTone = nextTone;
                 applyControlTint(activeTone);
             }
-            backdrop.setArtwork(connected ? response.revision : "", connected ? bitmap : null,
+            currentArtBitmap = connected ? bitmap : null;
+            MusicBackdropView.estimateRegionLumas(currentArtBitmap,
+                MusicStageEngine.usesAtmosphereOnly(stageStyle), lumaScratch);
+            applyAdaptiveInk(
+                MusicBackdropView.isLightBackdropLuma(lumaScratch[0]),
+                MusicBackdropView.isLightBackdropLuma(lumaScratch[1])
+            );
+            backdrop.setArtwork(connected ? response.revision : "", currentArtBitmap,
                 activeTone, allowBackdropCrossfade, fullResArtwork);
-            stageEffect.setArtwork(connected ? bitmap : null);
+            stageEffect.setArtwork(currentArtBitmap);
             boolean hasTrack = connected && !name.isEmpty();
             visualizer.setVisibility(hasTrack ? View.VISIBLE : View.GONE);
             String trackSeed = hasTrack ? (response.revision.isEmpty() ? name + "|" + artist : response.revision) : "";
@@ -670,38 +691,98 @@ public final class MiniPlayer {
             }
         }
 
+        private void applyAdaptiveInk(boolean nextLeftDark, boolean nextRightDark) {
+            if (nextLeftDark != leftDarkInk) {
+                leftDarkInk = nextLeftDark;
+                int ink = leftDarkInk ? DARK_INK_COLOR : Color.WHITE;
+                title.setTextColor(ink);
+                title.setShadowLayer(leftDarkInk ? px(3) : px(6), 0f,
+                    leftDarkInk ? px(0.5f) : px(2), leftDarkInk ? 0x58ffffff : 0x8a000000);
+                subtitle.setTextColor(leftDarkInk ? 0xcc0e1014 : 0xdcffffff);
+                subtitle.setShadowLayer(leftDarkInk ? px(2.5f) : px(5), 0f,
+                    leftDarkInk ? px(0.5f) : px(1.5f), leftDarkInk ? 0x4cffffff : 0x80000000);
+                int timeColor = leftDarkInk ? 0xc40e1014 : 0xc8ffffff;
+                int timeShadow = leftDarkInk ? 0x44ffffff : 0x66000000;
+                float timeRad = leftDarkInk ? px(2) : px(3);
+                float timeDy = leftDarkInk ? px(0.5f) : px(1f);
+                elapsed.setTextColor(timeColor);
+                elapsed.setShadowLayer(timeRad, 0f, timeDy, timeShadow);
+                total.setTextColor(timeColor);
+                total.setShadowLayer(timeRad, 0f, timeDy, timeShadow);
+                timeline.setDarkInk(leftDarkInk);
+                visualizer.setDarkInk(leftDarkInk);
+                for (int i = 0; i < mediaButtons.size(); i++) {
+                    View btn = mediaButtons.get(i);
+                    if (btn instanceof ImageView) {
+                        Drawable d = ((ImageView) btn).getDrawable();
+                        if (d instanceof Glyph) {
+                            ((Glyph) d).setInkColor(ink);
+                        }
+                    }
+                }
+                int pillText = leftDarkInk ? 0xe80e1014 : 0xeaffffff;
+                int pillShadow = leftDarkInk ? 0x40ffffff : 0x58000000;
+                float pillRad = leftDarkInk ? px(2) : px(3);
+                float pillDy = leftDarkInk ? px(0.5f) : px(1f);
+                for (TextView pill : new TextView[]{bridgeButton, sourceButton, stageStyleButton, openAppButton}) {
+                    pill.setTextColor(pillText);
+                    pill.setShadowLayer(pillRad, 0f, pillDy, pillShadow);
+                }
+                applyControlTint(activeTone);
+            }
+            if (nextRightDark != rightDarkInk) {
+                rightDarkInk = nextRightDark;
+                rubyStage.setDarkInk(rightDarkInk);
+                plainView.setDarkInk(rightDarkInk);
+                plainFocusBg.setColor(rightDarkInk ? 0x140e1014 : 0x14ffffff);
+                plainScroll.invalidate();
+            }
+        }
+
+        private static Drawable adaptiveWash(float radius, WallpaperTheme.Tone tone, boolean pressed, boolean darkInk) {
+            if (darkInk) {
+                GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{pressed ? 0x480e1014 : 0x340e1014, pressed ? 0x300e1014 : 0x200e1014});
+                bg.setCornerRadius(radius);
+                return bg;
+            }
+            Drawable d = WallpaperTheme.focusWash(radius, tone, pressed);
+            d.setAlpha(pressed ? 196 : 220);
+            return d;
+        }
+
         private void applyControlTint(WallpaperTheme.Tone tone) {
             for (int i = 0; i < mediaButtons.size(); i++) {
                 View btn = mediaButtons.get(i);
                 boolean primary = btn == play;
                 float rad = px(primary ? 44 : 38) * 0.5f;
                 StateListDrawable bg = new StateListDrawable();
-                Drawable pressed = WallpaperTheme.focusWash(rad, tone, true);
-                pressed.setAlpha(196);
-                Drawable focused = WallpaperTheme.focusWash(rad, tone, false);
-                focused.setAlpha(220);
+                Drawable pressed = adaptiveWash(rad, tone, true, leftDarkInk);
+                Drawable focused = adaptiveWash(rad, tone, false, leftDarkInk);
                 GradientDrawable idle = new GradientDrawable();
                 idle.setCornerRadius(rad);
-                idle.setColor(primary ? 0x24ffffff : Color.TRANSPARENT);
+                idle.setColor(primary ? (leftDarkInk ? 0x1e0e1014 : 0x24ffffff) : Color.TRANSPARENT);
                 bg.addState(new int[]{android.R.attr.state_pressed}, pressed);
                 bg.addState(new int[]{android.R.attr.state_focused}, focused);
                 bg.addState(new int[]{}, idle);
                 btn.setBackground(bg);
             }
-            stylePill(bridgeButton, px(13), tone, 0x22ffffff);
-            stylePill(sourceButton, px(15), tone, 0x20ffffff);
-            stylePill(stageStyleButton, px(15), tone, 0x20ffffff);
-            stylePill(openAppButton, px(15), tone, 0x20ffffff);
+            stylePill(bridgeButton, px(13), tone, leftDarkInk ? 0x1a0e1014 : 0x22ffffff, leftDarkInk);
+            stylePill(sourceButton, px(15), tone, leftDarkInk ? 0x180e1014 : 0x20ffffff, leftDarkInk);
+            stylePill(stageStyleButton, px(15), tone, leftDarkInk ? 0x180e1014 : 0x20ffffff, leftDarkInk);
+            stylePill(openAppButton, px(15), tone, leftDarkInk ? 0x180e1014 : 0x20ffffff, leftDarkInk);
             visualizer.setTone(tone);
             stageEffect.setTone(tone);
         }
 
         private void stylePill(View pill, int radius, WallpaperTheme.Tone tone, int idleColor) {
+            stylePill(pill, radius, tone, idleColor, false);
+        }
+
+        private void stylePill(View pill, int radius, WallpaperTheme.Tone tone, int idleColor, boolean darkInk) {
             StateListDrawable bg = new StateListDrawable();
-            Drawable pressed = WallpaperTheme.focusWash(radius, tone, true);
-            pressed.setAlpha(196);
-            Drawable focused = WallpaperTheme.focusWash(radius, tone, false);
-            focused.setAlpha(220);
+            Drawable pressed = adaptiveWash(radius, tone, true, darkInk);
+            Drawable focused = adaptiveWash(radius, tone, false, darkInk);
             GradientDrawable idle = new GradientDrawable();
             idle.setCornerRadius(radius);
             idle.setColor(idleColor);
@@ -762,7 +843,13 @@ public final class MiniPlayer {
             stageStyle = MusicStageEngine.nextStyle(stageStyle);
             MusicStageEffectView.saveStyle(owner, stageStyle);
             stageStyleButton.setText(MusicStageEngine.pillLabel(stageStyle, vi));
-            backdrop.setAtmosphereOnly(MusicStageEngine.usesAtmosphereOnly(stageStyle), motionEnabled());
+            boolean atmoOnly = MusicStageEngine.usesAtmosphereOnly(stageStyle);
+            MusicBackdropView.estimateRegionLumas(currentArtBitmap, atmoOnly, lumaScratch);
+            applyAdaptiveInk(
+                MusicBackdropView.isLightBackdropLuma(lumaScratch[0]),
+                MusicBackdropView.isLightBackdropLuma(lumaScratch[1])
+            );
+            backdrop.setAtmosphereOnly(atmoOnly, motionEnabled());
             stageEffect.setStyle(stageStyle);
             syncVisualizerState();
         }
@@ -1002,7 +1089,7 @@ public final class MiniPlayer {
             boolean playing = playback.playing();
             int glyph = playing ? 4 : 1;
             if (glyph != playGlyph) {
-                ((ImageView) play).setImageDrawable(new Glyph(px(22), glyph));
+                ((ImageView) play).setImageDrawable(new Glyph(px(22), glyph, leftDarkInk ? DARK_INK_COLOR : Color.WHITE));
                 playGlyph = glyph;
             }
             String playLabel = playing ? (vi ? "Tạm dừng" : "Pause") : (vi ? "Phát" : "Play");
@@ -1288,6 +1375,7 @@ public final class MiniPlayer {
             bridgeButton.animate().cancel();
             trackHeader.animate().cancel();
             controlsHud.animate().cancel();
+            currentArtBitmap = null;
             backdrop.release();
             dismissQuietly(sourceDialog); sourceDialog = null;
             if (active.get() == this) active = new WeakReference<>(null);
@@ -1305,8 +1393,15 @@ public final class MiniPlayer {
         final RectF bounds = new RectF();
         final float density;
         float progress;
+        boolean darkInk;
 
         Timeline(Context context, float density) { super(context); this.density = density; }
+
+        void setDarkInk(boolean dark) {
+            if (this.darkInk == dark) return;
+            this.darkInk = dark;
+            invalidate();
+        }
 
         void setPosition(long position, long duration) {
             float next = duration > 0 && position >= 0 ? Math.max(0f, Math.min(1f, position / (float) duration)) : 0f;
@@ -1321,19 +1416,23 @@ public final class MiniPlayer {
             float trackW = right - left;
             float radius = (focused ? 2.2f : 1.5f) * density, middle = getHeight() / 2f;
             bounds.set(left, middle - radius, right, middle + radius);
-            paint.setColor(focused ? 0x58ffffff : 0x40ffffff);
+            paint.setColor(darkInk
+                ? (focused ? 0x480e1014 : 0x2e0e1014)
+                : (focused ? 0x58ffffff : 0x40ffffff));
             canvas.drawRoundRect(bounds, radius, radius, paint);
             float filledRight = left + trackW * progress;
             if (progress > 0f) {
                 bounds.set(left, middle - radius, Math.max(left + radius * 2f, filledRight), middle + radius);
-                paint.setColor(focused ? 0xffffffff : 0xf8ffffff);
+                paint.setColor(darkInk
+                    ? (focused ? DARK_INK_COLOR : 0xeb0e1014)
+                    : (focused ? 0xffffffff : 0xf8ffffff));
                 canvas.drawRoundRect(bounds, radius, radius, paint);
             }
             if (focused) {
                 float cx = Math.max(left, Math.min(right, filledRight));
-                paint.setColor(0x48ffffff);
+                paint.setColor(darkInk ? 0x340e1014 : 0x48ffffff);
                 canvas.drawCircle(cx, middle, timelineThumbGlowRadiusDp() * density, paint);
-                paint.setColor(0xffffffff);
+                paint.setColor(darkInk ? DARK_INK_COLOR : 0xffffffff);
                 canvas.drawCircle(cx, middle, 4.4f * density, paint);
             }
         }
@@ -1344,7 +1443,18 @@ public final class MiniPlayer {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Path path = new Path();
 
-        Glyph(int size, int kind) { this.size = size; this.kind = kind; paint.setColor(Color.WHITE); }
+        Glyph(int size, int kind) { this(size, kind, Color.WHITE); }
+        Glyph(int size, int kind, int color) { this.size = size; this.kind = kind; paint.setColor(color); }
+
+        void setInkColor(int color) {
+            if (paint.getColor() == color) return;
+            paint.setColor(color);
+            invalidateSelf();
+        }
+
+        int inkColor() {
+            return paint.getColor();
+        }
 
         @Override public int getIntrinsicWidth() { return size; }
         @Override public int getIntrinsicHeight() { return size; }

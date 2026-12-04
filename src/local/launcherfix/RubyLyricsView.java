@@ -105,6 +105,9 @@ final class RubyLyricsView extends View {
         }
     }
 
+    static final int LIGHT_INK_RGB = 0x00ffffff;
+    static final int DARK_INK_RGB = 0x000e1014;
+
     private final float dp, sp;
     private final boolean vi;
     private final Paint activeJpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
@@ -116,9 +119,13 @@ final class RubyLyricsView extends View {
     private final Paint inactiveRoPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Paint spotlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
 
-    private final LinearGradient jpSweepShader;
-    private final LinearGradient roSweepShader;
-    private final RadialGradient spotlightShader;
+    private final LinearGradient jpSweepLight, jpSweepDark;
+    private final LinearGradient roSweepLight, roSweepDark;
+    private final RadialGradient spotlightLight, spotlightDark;
+    private LinearGradient jpSweepShader;
+    private LinearGradient roSweepShader;
+    private RadialGradient spotlightShader;
+    private boolean darkInk;
     private final Matrix sweepMatrix = new Matrix();
     private final Matrix spotlightMatrix = new Matrix();
     private final RectF ovalBounds = new RectF();
@@ -151,39 +158,79 @@ final class RubyLyricsView extends View {
         float activeJpPx = 24.5f * sp;
         float activeRoPx = 10.2f * sp;
         activeJpPaint.setTextSize(activeJpPx);
-        activeJpPaint.setShadowLayer(4.5f * dp, 0f, 1.2f * dp, 0x70000000);
         activeGlowPaint.setTextSize(activeJpPx);
-        activeGlowPaint.setShadowLayer(5.5f * dp, 0f, 1.5f * dp, 0x82000000);
         activeSweepPaint.setTextSize(activeJpPx);
-        activeSweepPaint.setShadowLayer(4.5f * dp, 0f, 1.2f * dp, 0x74000000);
 
         activeRoPaint.setTextSize(activeRoPx);
-        activeRoPaint.setShadowLayer(3.0f * dp, 0f, 1.0f * dp, 0x6c000000);
         activeRoSweepPaint.setTextSize(activeRoPx);
-        activeRoSweepPaint.setShadowLayer(3.0f * dp, 0f, 1.0f * dp, 0x6c000000);
 
         inactiveJpPaint.setTextSize(19.0f * sp);
-        inactiveJpPaint.setShadowLayer(3.5f * dp, 0f, 1.0f * dp, 0x5c000000);
         inactiveRoPaint.setTextSize(8.8f * sp);
-        inactiveRoPaint.setShadowLayer(2.5f * dp, 0f, 0.8f * dp, 0x52000000);
 
-        // Zero-allocation reusable shaders transformed via Matrix per active word.
-        jpSweepShader = new LinearGradient(0f, 0f, 1f, 0f,
+        // Zero-allocation reusable shader pairs (light ink on dark bg, dark ink on bright/white bg).
+        jpSweepLight = new LinearGradient(0f, 0f, 1f, 0f,
             new int[]{0xffffffff, 0xffffffff, 0xaaffffff, 0x58ffffff, 0x58ffffff},
             new float[]{0f, 0.22f, 0.50f, 0.78f, 1f}, Shader.TileMode.CLAMP);
-        activeSweepPaint.setShader(jpSweepShader);
+        jpSweepDark = new LinearGradient(0f, 0f, 1f, 0f,
+            new int[]{0xff0e1014, 0xff0e1014, 0xaa0e1014, 0x4e0e1014, 0x4e0e1014},
+            new float[]{0f, 0.22f, 0.50f, 0.78f, 1f}, Shader.TileMode.CLAMP);
 
-        roSweepShader = new LinearGradient(0f, 0f, 1f, 0f,
+        roSweepLight = new LinearGradient(0f, 0f, 1f, 0f,
             new int[]{0xf2ffffff, 0xf2ffffff, 0x98ffffff, 0x48ffffff, 0x48ffffff},
             new float[]{0f, 0.20f, 0.50f, 0.80f, 1f}, Shader.TileMode.CLAMP);
-        activeRoSweepPaint.setShader(roSweepShader);
+        roSweepDark = new LinearGradient(0f, 0f, 1f, 0f,
+            new int[]{0xec0e1014, 0xec0e1014, 0x960e1014, 0x440e1014, 0x440e1014},
+            new float[]{0f, 0.20f, 0.50f, 0.80f, 1f}, Shader.TileMode.CLAMP);
 
-        spotlightShader = new RadialGradient(0f, 0f, 1f,
+        spotlightLight = new RadialGradient(0f, 0f, 1f,
             new int[]{0x28ffffff, 0x14ffffff, 0x05ffffff, 0x00ffffff},
             new float[]{0f, 0.46f, 0.78f, 1f}, Shader.TileMode.CLAMP);
-        spotlightPaint.setShader(spotlightShader);
+        spotlightDark = new RadialGradient(0f, 0f, 1f,
+            new int[]{0x1a0e1014, 0x0d0e1014, 0x040e1014, 0x000e1014},
+            new float[]{0f, 0.46f, 0.78f, 1f}, Shader.TileMode.CLAMP);
 
+        applyInkTheme();
         refreshTypeface();
+    }
+
+    boolean isDarkInk() {
+        return darkInk;
+    }
+
+    void setDarkInk(boolean dark) {
+        if (this.darkInk == dark) return;
+        this.darkInk = dark;
+        applyInkTheme();
+        invalidate();
+    }
+
+    private void applyInkTheme() {
+        if (darkInk) {
+            activeJpPaint.setShadowLayer(2.6f * dp, 0f, 0.6f * dp, 0x4cffffff);
+            activeGlowPaint.setShadowLayer(3.0f * dp, 0f, 0.8f * dp, 0x54ffffff);
+            activeSweepPaint.setShadowLayer(2.6f * dp, 0f, 0.6f * dp, 0x4cffffff);
+            activeRoPaint.setShadowLayer(2.0f * dp, 0f, 0.5f * dp, 0x44ffffff);
+            activeRoSweepPaint.setShadowLayer(2.0f * dp, 0f, 0.5f * dp, 0x44ffffff);
+            inactiveJpPaint.setShadowLayer(2.2f * dp, 0f, 0.5f * dp, 0x3cffffff);
+            inactiveRoPaint.setShadowLayer(1.6f * dp, 0f, 0.4f * dp, 0x34ffffff);
+            jpSweepShader = jpSweepDark;
+            roSweepShader = roSweepDark;
+            spotlightShader = spotlightDark;
+        } else {
+            activeJpPaint.setShadowLayer(4.5f * dp, 0f, 1.2f * dp, 0x70000000);
+            activeGlowPaint.setShadowLayer(5.5f * dp, 0f, 1.5f * dp, 0x82000000);
+            activeSweepPaint.setShadowLayer(4.5f * dp, 0f, 1.2f * dp, 0x74000000);
+            activeRoPaint.setShadowLayer(3.0f * dp, 0f, 1.0f * dp, 0x6c000000);
+            activeRoSweepPaint.setShadowLayer(3.0f * dp, 0f, 1.0f * dp, 0x6c000000);
+            inactiveJpPaint.setShadowLayer(3.5f * dp, 0f, 1.0f * dp, 0x5c000000);
+            inactiveRoPaint.setShadowLayer(2.5f * dp, 0f, 0.8f * dp, 0x52000000);
+            jpSweepShader = jpSweepLight;
+            roSweepShader = roSweepLight;
+            spotlightShader = spotlightLight;
+        }
+        activeSweepPaint.setShader(jpSweepShader);
+        activeRoSweepPaint.setShader(roSweepShader);
+        spotlightPaint.setShader(spotlightShader);
     }
 
     void refreshTypeface() {
@@ -448,9 +495,6 @@ final class RubyLyricsView extends View {
         float bottomFade = 56f * dp;
 
         if (lyrics == null || !lyrics.isSynced() || lyrics.size() == 0) {
-            String message = statusMessage();
-            LineBlock empty = getSpecialBlock(message, w, 3);
-            drawBlock(canvas, empty, focalY + 34f * dp, 1f, Double.NaN, false, 0xb8, 0x80, h, topFade, bottomClear, bottomFade);
             return;
         }
 
@@ -475,9 +519,7 @@ final class RubyLyricsView extends View {
         if (centerHasCue) {
             centerBlock = getBlock(currentIndex, true, w);
         } else {
-            String intro = currentIndex == Integer.MIN_VALUE + 1
-                ? (vi ? "Đang chờ vị trí phát" : "Waiting for playback position") : "♪";
-            centerBlock = getSpecialBlock(intro, w, 2);
+            centerBlock = getSpecialBlock("♪", w, 2);
         }
 
         drawBlock(canvas, centerBlock, focalY, 1f, centerHasCue ? coverage : Double.NaN,
@@ -582,18 +624,12 @@ final class RubyLyricsView extends View {
         }
     }
 
-    private String statusMessage() {
-        if ("loading".equals(status)) return vi ? "Đang tìm lời…" : "Finding lyrics…";
-        if ("instrumental".equals(status)) return vi ? "Nhạc không lời" : "Instrumental";
-        if ("unavailable".equals(status)) return vi ? "Chưa tải được lời bài hát" : "Lyrics unavailable";
-        if ("missing".equals(status)) return vi ? "Chưa có lời đồng bộ" : "No synced lyrics found";
-        return vi ? "Phát một bài để xem lời" : "Play a track to see lyrics";
-    }
-
     private void drawBlock(Canvas canvas, LineBlock block, float blockY, float scale, double covered,
                            boolean activeStyle, int baseJpAlpha, int baseRoAlpha,
                            int viewH, float topFade, float bottomClear, float bottomFade) {
         if (block == null || block.rows.length == 0) return;
+        final int inkRgb = darkInk ? DARK_INK_RGB : LIGHT_INK_RGB;
+        final int fullInk = 0xff000000 | inkRgb;
         Paint jpP = activeStyle ? activeJpPaint : inactiveJpPaint;
         Paint roP = activeStyle ? activeRoPaint : inactiveRoPaint;
         boolean timed = activeStyle && !Double.isNaN(covered) && !Double.isInfinite(covered);
@@ -630,15 +666,15 @@ final class RubyLyricsView extends View {
                 if (!timed) {
                     int jpA = clampAlpha(Math.round(baseJpAlpha * edge));
                     if (activeStyle && jpA > 205) {
-                        activeGlowPaint.setColor((jpA << 24) | 0x00ffffff);
+                        activeGlowPaint.setColor((jpA << 24) | inkRgb);
                         canvas.drawText(cell.surface, jpX, jpBase, activeGlowPaint);
                     } else {
-                        jpP.setColor((jpA << 24) | 0x00ffffff);
+                        jpP.setColor((jpA << 24) | inkRgb);
                         canvas.drawText(cell.surface, jpX, jpBase, jpP);
                     }
                     if (!cell.romaji.isEmpty()) {
                         int roA = clampAlpha(Math.round(baseRoAlpha * edge));
-                        roP.setColor((roA << 24) | 0x00ffffff);
+                        roP.setColor((roA << 24) | inkRgb);
                         canvas.drawText(cell.romaji, roX, roBase, roP);
                     }
                     continue;
@@ -656,17 +692,17 @@ final class RubyLyricsView extends View {
                 int litRoA = clampAlpha(Math.round(0xf2 * edge * (baseJpAlpha / 255f)));
 
                 if (covered <= cell.cpStart) {
-                    jpP.setColor((dimJpA << 24) | 0x00ffffff);
+                    jpP.setColor((dimJpA << 24) | inkRgb);
                     canvas.drawText(cell.surface, jpX, cellJpBase, jpP);
                     if (!cell.romaji.isEmpty()) {
-                        roP.setColor((dimRoA << 24) | 0x00ffffff);
+                        roP.setColor((dimRoA << 24) | inkRgb);
                         canvas.drawText(cell.romaji, roX, cellRoBase, roP);
                     }
                 } else if (covered >= cell.cpEnd) {
-                    activeGlowPaint.setColor((litJpA << 24) | 0x00ffffff);
+                    activeGlowPaint.setColor((litJpA << 24) | inkRgb);
                     canvas.drawText(cell.surface, jpX, cellJpBase, activeGlowPaint);
                     if (!cell.romaji.isEmpty()) {
-                        roP.setColor((litRoA << 24) | 0x00ffffff);
+                        roP.setColor((litRoA << 24) | inkRgb);
                         canvas.drawText(cell.romaji, roX, cellRoBase, roP);
                     }
                 } else {
@@ -698,7 +734,7 @@ final class RubyLyricsView extends View {
                     sweepMatrix.setScale(featherSpan, 1f);
                     sweepMatrix.postTranslate(frontierX - featherSpan * 0.5f, 0f);
                     jpSweepShader.setLocalMatrix(sweepMatrix);
-                    activeSweepPaint.setColor(0xffffffff);
+                    activeSweepPaint.setColor(fullInk);
                     activeSweepPaint.setAlpha(litJpA);
                     canvas.drawText(cell.surface, jpX, cellJpBase, activeSweepPaint);
 
@@ -708,7 +744,7 @@ final class RubyLyricsView extends View {
                         sweepMatrix.setScale(roFeatherSpan, 1f);
                         sweepMatrix.postTranslate(roFrontierX - roFeatherSpan * 0.5f, 0f);
                         roSweepShader.setLocalMatrix(sweepMatrix);
-                        activeRoSweepPaint.setColor(0xffffffff);
+                        activeRoSweepPaint.setColor(fullInk);
                         activeRoSweepPaint.setAlpha(litJpA);
                         canvas.drawText(cell.romaji, roX, cellRoBase, activeRoSweepPaint);
                     }
@@ -946,16 +982,37 @@ final class RubyLyricsView extends View {
         private float[] offsets;
         private int cachedWidth;
         private int contentHeight;
+        private boolean darkInk;
 
         Plain(Context context, float dp) {
             super(context);
             this.dp = dp;
             this.sp = context.getResources().getDisplayMetrics().scaledDensity;
             jpPaint.setTextSize(18.0f * sp);
-            jpPaint.setShadowLayer(3.5f * dp, 0f, 1.0f * dp, 0x68000000);
             roPaint.setTextSize(8.6f * sp);
-            roPaint.setShadowLayer(2.5f * dp, 0f, 0.8f * dp, 0x5c000000);
+            applyInkTheme();
             refreshTypeface();
+        }
+
+        boolean isDarkInk() {
+            return darkInk;
+        }
+
+        void setDarkInk(boolean dark) {
+            if (this.darkInk == dark) return;
+            this.darkInk = dark;
+            applyInkTheme();
+            invalidate();
+        }
+
+        private void applyInkTheme() {
+            if (darkInk) {
+                jpPaint.setShadowLayer(2.2f * dp, 0f, 0.5f * dp, 0x44ffffff);
+                roPaint.setShadowLayer(1.6f * dp, 0f, 0.4f * dp, 0x38ffffff);
+            } else {
+                jpPaint.setShadowLayer(3.5f * dp, 0f, 1.0f * dp, 0x68000000);
+                roPaint.setShadowLayer(2.5f * dp, 0f, 0.8f * dp, 0x5c000000);
+            }
         }
 
         void refreshTypeface() {
@@ -1019,8 +1076,8 @@ final class RubyLyricsView extends View {
             refreshTypeface();
             if (lyrics == null || blocks == null) return;
             boolean hasClip = canvas.getClipBounds(clipRect);
-            jpPaint.setColor(0xe6ffffff);
-            roPaint.setColor(0x98ffffff);
+            jpPaint.setColor(darkInk ? (0xe8000000 | DARK_INK_RGB) : 0xe6ffffff);
+            roPaint.setColor(darkInk ? (0xa4000000 | DARK_INK_RGB) : 0x98ffffff);
             for (int i = 0; i < blocks.length; i++) {
                 LineBlock block = blocks[i];
                 if (block == null) continue;

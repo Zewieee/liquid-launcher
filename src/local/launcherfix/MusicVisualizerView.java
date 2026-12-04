@@ -282,7 +282,9 @@ final class MusicVisualizerView extends View {
         LinearGradient barShader;
         LinearGradient ribbonShader;
         int shaderRebuilds;
+        boolean darkInk;
         private int cachedW = -1, cachedH = -1, cachedShaderRgb = -1;
+        private boolean cachedDarkInk;
 
         Renderer(float dp, Engine engine) {
             this.dp = dp;
@@ -306,12 +308,14 @@ final class MusicVisualizerView extends View {
         private void ensureShaders(int w, int h, int accentRgb) {
             // Quantise RGB to 4-step buckets so steady 60fps playback allocates zero Shaders.
             int quantRgb = accentRgb & 0x00fcfcfc;
-            if (w == cachedW && h == cachedH && quantRgb == cachedShaderRgb && barShader != null) {
+            if (w == cachedW && h == cachedH && quantRgb == cachedShaderRgb
+                    && darkInk == cachedDarkInk && barShader != null) {
                 return;
             }
             cachedW = w;
             cachedH = h;
             cachedShaderRgb = quantRgb;
+            cachedDarkInk = darkInk;
             shaderRebuilds++;
             int softWhite = blendWithWhite(quantRgb, 0.56f);
             if (engine.mode == MODE_DOCK) {
@@ -319,6 +323,13 @@ final class MusicVisualizerView extends View {
                     new int[]{0xffffffff, 0xf2000000 | softWhite, 0xd4000000 | quantRgb},
                     new float[]{0f, 0.42f, 1f}, Shader.TileMode.CLAMP);
                 ribbonShader = null;
+            } else if (darkInk) {
+                barShader = new LinearGradient(0f, 0f, 0f, h,
+                    new int[]{0xb40e1014, 0xdc161a20, 0xf20e1014, 0xdc161a20, 0xb40e1014},
+                    new float[]{0f, 0.28f, 0.50f, 0.72f, 1f}, Shader.TileMode.CLAMP);
+                ribbonShader = new LinearGradient(0f, 0f, 0f, h,
+                    new int[]{0x000e1014, 0x1a0e1014, 0x2a0e1014, 0x1a0e1014, 0x000e1014},
+                    new float[]{0f, 0.24f, 0.50f, 0.76f, 1f}, Shader.TileMode.CLAMP);
             } else {
                 barShader = new LinearGradient(0f, 0f, 0f, h,
                     new int[]{
@@ -447,7 +458,7 @@ final class MusicVisualizerView extends View {
             }
             crestPath.quadTo(cPrevX, cPrevY, w, midY);
             int crestAlpha = Math.min(255, Math.round(32f + 76f * act));
-            crestPaint.setColor((crestAlpha << 24) | blendWithWhite(accentRgb, 0.72f));
+            crestPaint.setColor((crestAlpha << 24) | (darkInk ? 0x00161a20 : blendWithWhite(accentRgb, 0.72f)));
             canvas.drawPath(crestPath, crestPaint);
 
             // 3. Backlit floating crystal capsules with soft cover-tinted aura halo.
@@ -468,7 +479,7 @@ final class MusicVisualizerView extends View {
 
                 if (act > 0.04f && lvl > 0.14f) {
                     int haloA = Math.min(255, Math.round(act * (14f + 44f * lvl)));
-                    haloPaint.setColor((haloA << 24) | accentRgb);
+                    haloPaint.setColor((haloA << 24) | (darkInk ? 0x000e1014 : accentRgb));
                     rect.set(
                         Math.max(0f, left - haloPadX),
                         Math.max(0f, top - haloPadY),
@@ -524,6 +535,16 @@ final class MusicVisualizerView extends View {
         setFocusable(false);
         setClickable(false);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    boolean isDarkInk() {
+        return renderer.darkInk;
+    }
+
+    void setDarkInk(boolean dark) {
+        if (renderer.darkInk == dark) return;
+        renderer.darkInk = dark;
+        invalidate();
     }
 
     void setTone(WallpaperTheme.Tone tone) {
