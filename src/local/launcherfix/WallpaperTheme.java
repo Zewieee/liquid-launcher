@@ -11,12 +11,12 @@ public final class WallpaperTheme {
    this.hue=Math.round(h);
    float s=Math.min(.42f,Math.max(.08f,saturation*.60f));
    accent=color(255,h,Math.min(.26f,s*.65f),.98f);
-   top=color(96,h,s*.38f,.34f);
-   middle=color(118,h,s*.65f,.19f);
-   bottom=color(152,h,s*.82f,.09f);
-   tile=color(78,h,s*.68f,.17f);
-   focus=color(212,h,s*.68f,.35f);
-   hairline=(accent&0x00ffffff)|0x24000000;
+   top=color(72,h,s*.24f,.92f);
+   middle=color(54,h,s*.32f,.76f);
+   bottom=color(66,h,s*.38f,.58f);
+   tile=color(64,h,s*.34f,.64f);
+   focus=color(210,h,s*.52f,.54f);
+   hairline=(accent&0x00ffffff)|0x30000000;
   }
   @Override public boolean equals(Object o){
    if(this==o)return true;
@@ -40,13 +40,25 @@ public final class WallpaperTheme {
  }
  private static final Tone DEFAULT_TONE=new Tone(215,.12f);
  private static final java.util.WeakHashMap<View,Tone> APPLIED_TONES=new java.util.WeakHashMap<>();
+ private static final java.util.WeakHashMap<Bitmap,Tone> REMEMBERED_TONES=new java.util.WeakHashMap<>();
  private static WeakReference<Bitmap> cachedBitmap;
  private static int cachedGen=-1,cachedW=-1,cachedH=-1;
  private static Tone cachedTone;
  static int color(int alpha,float h,float s,float v){return Color.HSVToColor(alpha,new float[]{h,s,v});}
  public static synchronized void trimCache(){cachedBitmap=null;cachedTone=null;cachedGen=-1;cachedW=-1;cachedH=-1;}
+ public static void rememberTone(Bitmap bitmap,Tone tone){
+  if(bitmap==null||tone==null||bitmap.isRecycled())return;
+  synchronized(REMEMBERED_TONES){REMEMBERED_TONES.put(bitmap,tone);}
+ }
  public static Tone sample(Bitmap bitmap){
   if(bitmap==null||bitmap.isRecycled())return DEFAULT_TONE;
+  synchronized(REMEMBERED_TONES){
+   Tone remembered=REMEMBERED_TONES.get(bitmap);
+   if(remembered!=null)return remembered;
+  }
+  if(android.os.Build.VERSION.SDK_INT>=26&&bitmap.getConfig()==Bitmap.Config.HARDWARE){
+   return DEFAULT_TONE;
+  }
   try{
    int width=bitmap.getWidth(),height=bitmap.getHeight();if(width<1||height<1)return DEFAULT_TONE;
    int gen=bitmap.getGenerationId();
@@ -74,14 +86,14 @@ public final class WallpaperTheme {
  static GradientDrawable tileGlass(float radius,Tone tone){
   int rgb=tone.accent&0xffffff;
   GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-    new int[]{rgb|0x1c000000,rgb|0x10000000});
+    new int[]{rgb|0x26000000,rgb|0x16000000});
   bg.setCornerRadius(radius);return bg;
  }
  // A translucent accent wash keeps the glass visible without animating every focus change.
  static GradientDrawable focusWash(float radius,Tone tone,boolean pressed){
   int rgb=tone.accent&0xffffff;
   GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-    new int[]{rgb|(pressed?0x60000000:0x48000000),rgb|(pressed?0x30000000:0x1c000000)});
+    new int[]{rgb|(pressed?0x6c000000:0x56000000),rgb|(pressed?0x3c000000:0x28000000)});
   bg.setCornerRadius(radius);return bg;
  }
  static StateListDrawable states(float d,Tone tone){
@@ -120,7 +132,7 @@ public final class WallpaperTheme {
   if("cc_reference_avatar".equals(tag))view.setForeground(imageFocus(24*d,tone));
   // Do not darken the quick controls a second time behind their individual glass cards.
   if("cc_reference_utilities".equals(tag))view.setBackground(null);
-  if(tag instanceof String&&((String)tag).startsWith("cc_theme_dot:")){int index=Integer.parseInt(((String)tag).substring(13));GradientDrawable dot=new GradientDrawable();dot.setShape(GradientDrawable.OVAL);dot.setColor(color(255,tone.hue,.12f+.06f*index,.34f+.09f*index));view.setBackground(dot);}
+  if(tag instanceof String&&((String)tag).startsWith("cc_theme_dot:")){int index=Integer.parseInt(((String)tag).substring(13));GradientDrawable dot=new GradientDrawable();dot.setShape(GradientDrawable.OVAL);dot.setColor(color(255,tone.hue,.12f+.06f*index,Math.min(.98f,.42f+.09f*index)));view.setBackground(dot);}
   if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)tint(group.getChildAt(i),tone,d);}
  }
  public static void onWallpaper(WallpaperPlayer player,Bitmap bitmap){ControlCenter c=ControlPanelHelper.getActiveCenter();if(c==null||!c.open||!(c.activity instanceof MainActivity)||((MainActivity)c.activity).wallpaperPlayer!=player)return;WallpaperPreview.update(c,bitmap);apply(c,bitmap);}

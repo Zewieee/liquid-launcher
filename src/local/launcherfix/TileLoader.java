@@ -64,7 +64,8 @@ public final class TileLoader {
         final int sequence;
         final Set shortcuts, removed;
         final TreeMap records;
-        final FolderStore.Snapshot folders;
+        /** Read on the worker: FolderStore serializes its own reads/writes (unlike the smali stores). */
+        FolderStore.Snapshot folders;
         Request(MainActivity a,State s) {
             activity=a; generation=s.generation; focusSerial=s.requestFocusSerial;
             refocus=s.refocus; animate=s.animate; sequence=a.packageSequence;
@@ -75,7 +76,6 @@ public final class TileLoader {
             // These tiny state files remain serialized with UI writes (AtomicFile is not a lock).
             shortcuts=readState(a,false); removed=readState(a,true);
             records=a.moduleCards ? Cards.load(new File(a.getFilesDir(),"cards.json")) : new TreeMap();
-            folders=FolderTiles.read(a);
         }
     }
     private static void mainOnly() {
@@ -102,7 +102,7 @@ public final class TileLoader {
     }
     public static FolderStore.Snapshot folderSnapshot(Context context) {
         Request request=CURRENT.get();
-        return request==null?FolderTiles.read(context):request.folders;
+        return request==null||request.folders==null?FolderTiles.read(context):request.folders;
     }
     private static State state(MainActivity a) {
         ACTIVE=new WeakReference<>(a);
@@ -261,6 +261,8 @@ public final class TileLoader {
                     // Sample before enumeration, so changes during the build remain visible to the next refresh.
                     ChangedPackages changed=a.getPackageManager().getChangedPackages(sequence);
                     if(changed!=null)sequence=changed.getSequenceNumber();
+                    // The folder file (up to 256 KB of JSON) is the one expensive read: keep it off main.
+                    request.folders=FolderTiles.read(a);
                     CURRENT.set(request);
                     result=a.buildTilesOffThread(request.adapter);
                 } catch(Throwable error) {failure=error;}

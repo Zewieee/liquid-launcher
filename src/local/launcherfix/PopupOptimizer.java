@@ -40,8 +40,21 @@ public final class PopupOptimizer {
     private static final int CAPTURE_WIDTH = 240;
     private static final int BACKDROP_DIM_COLOR = 0x48000000;
 
-    public static final Interpolator ENTRANCE_EASE = new PathInterpolator(0.20f, 0.92f, 0.28f, 1.0f);
-    public static final Interpolator EXIT_EASE = new PathInterpolator(0.32f, 0.0f, 0.60f, 1.0f);
+    public static final Interpolator ENTRANCE_EASE = new PathInterpolator(0.16f, 0.88f, 0.24f, 1.0f);
+    public static final Interpolator EXIT_EASE = new PathInterpolator(0.36f, 0.0f, 0.56f, 1.0f);
+
+    static final long BACKDROP_FADE_MS = 280L;
+    static final long BACKDROP_SHOW_MS = 320L;
+    static final long MUSIC_BACKDROP_SHOW_MS = 380L;
+    static final long PANEL_SHOW_MS = 360L;
+    static final long WALLPAPER_SOLO_SHOW_MS = 350L;
+    static final long PLAIN_SHOW_MS = 345L;
+    static final long DISMISS_BACKDROP_MS = 250L;
+    static final long DISMISS_PANEL_MS = 265L;
+    static final long DISMISS_TIMEOUT_MS = 330L;
+    static final long POPUP_WINDOW_IN_MS = 330L;
+    static final long POPUP_WINDOW_OUT_MS = 250L;
+    static final long POPUP_WINDOW_TIMEOUT_MS = 310L;
 
     private static volatile Handler sMain;
     private static volatile Handler sWorker;
@@ -146,6 +159,7 @@ public final class PopupOptimizer {
     public static void blurAndDimInPlace(Bitmap bitmap) {
         if (bitmap == null || bitmap.isRecycled()) return;
         try {
+            if (RustBlur.tryBlurAndDim(bitmap, BACKDROP_DIM_COLOR)) return;
             FastPixelOps.blur(bitmap);
             Canvas c = new Canvas(bitmap);
             c.drawColor(BACKDROP_DIM_COLOR);
@@ -168,7 +182,7 @@ public final class PopupOptimizer {
 
         final int gen = sCaptureGen.get();
         try {
-            PixelCopy.request(window, shot, new PixelCopy.OnPixelCopyFinishedListener() {
+            LiveWallpaper.copyWindow(window, shot, new PixelCopy.OnPixelCopyFinishedListener() {
                 @Override
                 public void onPixelCopyFinished(int copyResult) {
                     if (copyResult != PixelCopy.SUCCESS || sCaptureGen.get() != gen) {
@@ -247,7 +261,7 @@ public final class PopupOptimizer {
 
         if (motionEnabled(imageView.getContext())) {
             imageView.animate().cancel();
-            imageView.animate().alpha(1f).setDuration(220L).setInterpolator(ENTRANCE_EASE).start();
+            imageView.animate().alpha(1f).setDuration(BACKDROP_FADE_MS).setInterpolator(ENTRANCE_EASE).start();
         } else {
             imageView.setAlpha(1f);
         }
@@ -302,6 +316,7 @@ public final class PopupOptimizer {
 
     public static void onBackdropShow(final FrameLayout flat, final View shell, DialogInterface dialogInterface) {
         if (flat == null || shell == null) return;
+        MemoryTrimmer.cancelPostPopupGpuTrim();
         boolean animate = motionEnabled(shell.getContext());
         boolean customPanelAnim = hasMusicPopupChild(shell);
         float shiftSign = 1f;
@@ -338,7 +353,7 @@ public final class PopupOptimizer {
             shell.setTranslationY(shiftSign * Math.round(11f * dp));
         }
 
-        final long flatDuration = customPanelAnim ? 310L : 255L;
+        final long flatDuration = customPanelAnim ? MUSIC_BACKDROP_SHOW_MS : BACKDROP_SHOW_MS;
         flat.postOnAnimation(new Runnable() {
             @Override
             public void run() {
@@ -354,7 +369,7 @@ public final class PopupOptimizer {
                         .scaleX(1f)
                         .scaleY(1f)
                         .translationY(0f)
-                        .setDuration(285L)
+                        .setDuration(PANEL_SHOW_MS)
                         .setInterpolator(ENTRANCE_EASE)
                         .withLayer()
                         .start();
@@ -365,6 +380,7 @@ public final class PopupOptimizer {
 
     public static void showWallpaperDialog(final Dialog dialog, final View root) {
         if (dialog == null || root == null) return;
+        MemoryTrimmer.cancelPostPopupGpuTrim();
         Context ctx = root.getContext();
         CrystalSoundEngine.attachDialog(ctx, dialog);
         View card = root;
@@ -412,7 +428,7 @@ public final class PopupOptimizer {
                         if (animCard != root) {
                             root.animate()
                                 .alpha(1f)
-                                .setDuration(255L)
+                                .setDuration(BACKDROP_SHOW_MS)
                                 .setInterpolator(ENTRANCE_EASE)
                                 .start();
                             animCard.animate()
@@ -420,7 +436,7 @@ public final class PopupOptimizer {
                                 .scaleX(1f)
                                 .scaleY(1f)
                                 .translationY(0f)
-                                .setDuration(285L)
+                                .setDuration(PANEL_SHOW_MS)
                                 .setInterpolator(ENTRANCE_EASE)
                                 .withLayer()
                                 .start();
@@ -430,7 +446,7 @@ public final class PopupOptimizer {
                                 .scaleX(1f)
                                 .scaleY(1f)
                                 .translationY(0f)
-                                .setDuration(280L)
+                                .setDuration(WALLPAPER_SOLO_SHOW_MS)
                                 .setInterpolator(ENTRANCE_EASE)
                                 .withLayer()
                                 .start();
@@ -444,6 +460,7 @@ public final class PopupOptimizer {
 
     public static void showPlainDialog(final Activity activity, final Dialog dialog) {
         if (dialog == null) return;
+        MemoryTrimmer.cancelPostPopupGpuTrim();
         if (activity != null) {
             CrystalSoundEngine.attachDialog(activity, dialog);
         }
@@ -471,7 +488,7 @@ public final class PopupOptimizer {
                                     .scaleX(1f)
                                     .scaleY(1f)
                                     .translationY(0f)
-                                    .setDuration(275L)
+                                    .setDuration(PLAIN_SHOW_MS)
                                     .setInterpolator(ENTRANCE_EASE)
                                     .withLayer()
                                     .start();
@@ -514,6 +531,7 @@ public final class PopupOptimizer {
                 else dialog.dismiss();
             }
         } catch (Throwable ignored) {}
+        MemoryTrimmer.schedulePostPopupGpuTrim();
     }
 
     public static boolean dismissAnimated(final Dialog dialog, final boolean asCancel) {
@@ -550,7 +568,7 @@ public final class PopupOptimizer {
             backdrop.animate().cancel();
             backdrop.animate()
                 .alpha(0f)
-                .setDuration(200L)
+                .setDuration(DISMISS_BACKDROP_MS)
                 .setInterpolator(EXIT_EASE)
                 .start();
         }
@@ -561,7 +579,7 @@ public final class PopupOptimizer {
             .scaleX(0.964f)
             .scaleY(0.964f)
             .translationY(rec.shiftSign * Math.round(8f * dp))
-            .setDuration(205L)
+            .setDuration(DISMISS_PANEL_MS)
             .setInterpolator(EXIT_EASE)
             .withLayer()
             .withEndAction(new Runnable() {
@@ -579,7 +597,7 @@ public final class PopupOptimizer {
                 public void run() {
                     finishDialogDismiss(dialog, rec, asCancel);
                 }
-            }, 260L);
+            }, DISMISS_TIMEOUT_MS);
         }
         return true;
     }
@@ -599,10 +617,12 @@ public final class PopupOptimizer {
                 else dialog.dismiss();
             }
         } catch (Throwable ignored) {}
+        MemoryTrimmer.schedulePostPopupGpuTrim();
     }
 
     public static void animatePopupWindowIn(final View panel, boolean reducedMotion) {
         if (panel == null) return;
+        MemoryTrimmer.cancelPostPopupGpuTrim();
         Context ctx = panel.getContext();
         if (reducedMotion || !motionEnabled(ctx)) {
             panel.animate().cancel();
@@ -627,7 +647,7 @@ public final class PopupOptimizer {
                     .scaleX(1f)
                     .scaleY(1f)
                     .translationY(0f)
-                    .setDuration(260L)
+                    .setDuration(POPUP_WINDOW_IN_MS)
                     .setInterpolator(ENTRANCE_EASE)
                     .withLayer()
                     .start();
@@ -662,6 +682,7 @@ public final class PopupOptimizer {
             try {
                 if (isShowing()) super.dismiss();
             } catch (Throwable ignored) {}
+            MemoryTrimmer.schedulePostPopupGpuTrim();
         }
 
         private void finishSuperDismiss() {
@@ -670,6 +691,7 @@ public final class PopupOptimizer {
             try {
                 if (isShowing()) super.dismiss();
             } catch (Throwable ignored) {}
+            MemoryTrimmer.schedulePostPopupGpuTrim();
         }
 
         @Override
@@ -695,7 +717,7 @@ public final class PopupOptimizer {
                 .scaleX(0.964f)
                 .scaleY(0.964f)
                 .translationY(Math.round(8f * dp))
-                .setDuration(195L)
+                .setDuration(POPUP_WINDOW_OUT_MS)
                 .setInterpolator(EXIT_EASE)
                 .withLayer()
                 .withEndAction(new Runnable() {
@@ -712,7 +734,7 @@ public final class PopupOptimizer {
                     public void run() {
                         if (closing) finishSuperDismiss();
                     }
-                }, 245L);
+                }, POPUP_WINDOW_TIMEOUT_MS);
             }
         }
     }

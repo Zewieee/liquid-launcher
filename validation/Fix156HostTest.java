@@ -19,11 +19,12 @@ public final class Fix156HostTest {
 
     public static void main(String[] args) {
         // 1. LauncherBackupPolicy whitelist & strict secret denylist
-        check(LauncherBackupPolicy.ALLOWED_STORES.length == 10, "10 whitelisted backup pref stores");
+        check(LauncherBackupPolicy.ALLOWED_STORES.length == 8, "8 whitelisted backup pref stores (offsets removed in fix.169, ui sound removed in fix.187)");
         check(LauncherBackupPolicy.isAllowedPrefStore("launcher_settings"), "allows launcher_settings");
         check(LauncherBackupPolicy.isAllowedPrefStore("liquid_music_stage"), "allows liquid_music_stage");
         check(LauncherBackupPolicy.isAllowedPrefStore("liquid_lyric_choices"), "allows liquid_lyric_choices");
-        check(LauncherBackupPolicy.isAllowedPrefStore("liquid_lyric_offsets"), "allows liquid_lyric_offsets");
+        check(!LauncherBackupPolicy.isAllowedPrefStore("crystal_ui_sound"), "dead crystal_ui_sound store no longer exported");
+        check(!LauncherBackupPolicy.isAllowedPrefStore("liquid_lyric_offsets"), "dead liquid_lyric_offsets store no longer exported");
         check(!LauncherBackupPolicy.isAllowedPrefStore("lyrics_access"), "blocks lyrics_access (token store)");
         check(!LauncherBackupPolicy.isAllowedPrefStore("local_bridge_auto"), "blocks local_bridge_auto (RSA private key)");
         check(!LauncherBackupPolicy.isAllowedPrefStore("spotify_access"), "blocks spotify_access (cookie store)");

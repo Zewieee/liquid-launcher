@@ -2,6 +2,85 @@
 
 All notable changes to the **Liquid Launcher** overlay are documented in this file.
 
+## [3.3-fix.191] - 2026-12-28
+
+### 4-Layer RAM & GPU Optimization (Background Wallpaper Parking, `HARDWARE` Bitmaps, Tighter `ImageCache`, Public-API Trim)
+- **Background Wallpaper Parking (`WallpaperLoads`, `MemoryTrimmer`, `ControlPanelHelper`):** `1.5 s` after `onStop` (or immediately on `level >= 60`), decodes a `480×270` `RGB_565` standby placeholder (`259 KB`, 32× smaller) on `player.decoder`, recycles the 1080p bitmap, and restores the exact file seamlessly on `onResume` (`0` black flash, no rotation jump, no redundant crossfade).
+- **`Bitmap.Config.HARDWARE` Still Wallpapers (`WallpaperLoads`, `WallpaperTheme`, `WallpaperTransitionCrop`, `AvatarStore`, `LiveWallpaper`):** Promotes static Home wallpapers to `HARDWARE` (`promoteForDisplay`), caches `WallpaperTheme.Tone` beforehand, recycles the software `ARGB_8888` copy immediately, and guards all pixel/GL/avatar read paths.
+- **Tighter `ImageCache` Caps (`ImageCache`):** Lowered `MAX_BANNER` (`384×216 → 320×180`), `MAX_ICON_SIDE` (`256 → 192`), and LRU `LIMIT` (`3 → 2 MiB`).
+- **Removed Blocked Hidden-API Reflection (`MemoryTrimmer`):** Deleted Android 10-denied `WindowManagerGlobal.trimMemory` reflection in favor of clean public-API cache/buffer release (`0` logcat hidden-API warnings).
+- **Live TV Impact:** `Skia Image Texture` **`-50.5%`** (`15.66 → 7.75 MiB`), `Total GPU Cache` `17.83 → 9.92 MiB`, `Native Alloc` **`-27%`** (`23.4 → 17.0 MiB`), `gfxinfo` p50 `8 → 5 ms`, background PSS down to **`42–69 MiB`**.
+- **Verification:** `25/25` JVM `*HostTest` suites + `59/59` ART suites (`Fix191Check` `26` cases, `hw_promoted=true` verified on TV).
+
+## [3.3-fix.190] - 2026-12-27
+
+### Full Owned Wallpaper Deletion With External Storage Protection
+- **Owned-Path Deletion (`WallpaperMedia`, `WallpaperCollectionHelper`):** Replaced hardcoded `"personal-"` prefix checks with `WallpaperMedia.isOwnedWallpaperPath` / `WallpaperCollectionHelper.canDeleteEntry` & `deleteEntry`, unlocking long-press `OK` delete for all launcher-owned `files/wallpapers/*` images/MP4s (`personal-*` and `wp-*`) and legacy `files/live-wallpaper.mp4` while blocking deletion of external `/sdcard/Pictures`, `/sdcard/Download`, and USB files.
+- **Clean Lifecycle:** Matches full-path `wallpaper_choice`, stops `LiveWallpaperPicker` when deleting an active MP4, removes owned byte-identical sibling duplicates, forgets `WallpaperIntegrity`, invalidates caches, and bumps `settings_revision`.
+- **Verification:** `24/24` JVM `*HostTest` + `58/58` ART suites.
+
+## [3.3-fix.189] - 2026-12-27
+
+### Smoother Global Animations, Strict Wallpaper Deduplication & 6 Curated Transitions
+- **Refined Motion Timing (`PopupOptimizer`, `ControlPanelHelper`, `MiniPlayer`, `RubyLyricsView`, `CrystalSoundEngine`, `WallpaperMotion`):** Switched to gentler deceleration curves (`PathInterpolator(0.16, 0.88, 0.24, 1.0)`), slowed dialogs/Control Center/tiles/dock/MiniPlayer/lyrics transitions by ~22–28%, and removed `OvershootInterpolator` jitter.
+- **Byte-Exact Duplicate Blocking (`WallpaperCollectionHelper`, `WallpaperMedia`, `WallpaperGallery`, `LanTransferDialog`):** Deduplicates scans across all files and rejects duplicate imports (`personal-*`, `.jpg`/`.jpeg`, `.png`, `.webp`, `.mp4`) with a clear user notice.
+- **6 Curated Transitions (`WallpaperTransitionCrop`):** Reduced `ALL_KEYS` from `15` to `6` smooth shaders (`random`, `fade`, `cinematic-drift`, `glass-sweep`, `soft-aperture`, `aurora-silk`).
+- **Verification:** `23/23` JVM `*HostTest` + `57/57` ART suites.
+
+## [3.3-fix.188] - 2026-12-27
+
+### Streamlined Wallpaper Pickers (`Slices` & `Matrix`)
+- Trimmed `AvantGardePickers` from 6 modes down to the 2 native pickers (`slices` and `geometric`/`Matrix`), removing ~1,000 lines of unused `StageView` canvas code while auto-migrating legacy prefs cleanly (`22/22` JVM + `56/56` ART).
+
+## [3.3-fix.187] - 2026-12-27
+
+### Brighter Frosted Control Center, Sound Engine Removal & Simplified Settings
+- Lightened `WallpaperTheme.Tone` frosted glass palette (`ClearGlass.shadow` legibility), completely removed `SoundPool`/procedural WAV audio (`AudioOutput` & `sfx_steam` assets, `-256 KB` APK), retired legacy dock glass opacity controls, and removed unused reduced-motion/effects rows to form a 4-over-3 bento Settings panel (`21/21` JVM + `55/55` ART).
+
+## [3.3-fix.186] - 2026-12-27
+
+### Hardened Local `file://` Wallpaper Import on Android 10
+- Restored importing new `/sdcard/Download` & USB images returned as `file://` URIs on Android 10 (`WallpaperMedia.copy`) with blocked-prefix filtering plus `Os.fstat(S_ISREG)` and `Os.readlink("/proc/self/fd/...")` symlink/TOCTOU protection (`20/20` JVM + `54/54` ART).
+
+## [3.3-fix.178 – fix.185] - 2026-12-25 → 2026-12-27
+
+### Apple-Style Minimalist Music Stage, Unified Original-Only Bokeh Lyrics & 2 Visual Modes
+- **Stage Layout & Controls (`fix.178–185`):** Redesigned `MiniPlayer` into a balanced `816×458dp` floating card (`fix.179`, `fix.181`) with a clean unobstructed square poster, single-baseline title + artist header, full-width pill timeline with timestamps below, borderless Apple-style floating transport glyphs (`fix.184`), fixed crisp white ink (`fix.185`), and 2 stage modes (`Glass` & centered `Vinyl` synced to `leftShowcase`; `Drift` removed in `fix.183`).
+- **Unified Lyrics & 1-Pass ARM NEON DoF Bokeh (`fix.178`, `fix.180`, `fix.182`):** Added `blurAlphaNative` NEON bokeh for peripheral lyric lines, unified TTML/LRC/Plain/AppLive rendering to original-only whole-line focus (`fix.180`), expanded `AppLiveLyrics` to 5 past lines, preserved full `Plain` lyrics after network lookup, added `"JP - EN"` bilingual fallback, and tightened tier-2 bokeh to 1 pass (`fix.182`).
+
+## [3.3-fix.177] - 2026-12-19
+
+### Single-Instance Home Guard on Android 10 (`HomeInstanceGuard`)
+- Prevented Android 10 from spawning a duplicate `MainActivity` on the standard stack when launched from app drawers while retaining `singleTask` for `startActivityForResult` pickers (`StackId=0`, `Activities: 1`, saving `~34 MiB` duplicate-activity overhead).
+
+## [3.3-fix.175 – fix.176] - 2026-12-19
+
+### Full Rust + C11 ARM NEON SIMD Pixel Pipeline (`native/src/backdrop.rs`, `pixels.rs`, `pixels_jni.c`)
+- Moved `MusicBackdropView` multi-radius blur (`1.68 ms` Glass / `3.37 ms` Vinyl, `7.4×`, `0 B` Java `int[]`), 18-effect planar `PhotoFx` (`8.3×`), `findPlate` BFS + icon `recolour` (`transformBitmapNative`), fused popup `blurAndDimNative` (`9.4×`), and 3-row rotating `sharpenNative` (`5.6×`, bit-exact `-ffp-contract=off`) into zero-copy ARM NEON JNI kernels (`940` ARMv7 / `377` ARM64 NEON instructions).
+
+## [3.3-fix.173 – fix.174] - 2026-12-17
+
+### Zero-ADB BitChord v1.11+ Media3 Support & 4-Layer GPU/VRAM Cuts
+- **`fix.173`:** Added idempotent `GuardRevival` registration in `SystemMediaSessions` (zero background spawns on `low_ram`) + interactive cooldown reset in `GenericMediaBrowser` so BitChord v1.11+ Media3 connects directly without an ADB bridge.
+- **`fix.174`:** Raised safe post-popup GPU scratch trim (`level=20`), replaced all 11 `SkBlurMaskFilter` paints in `RubyLyricsView` with font-cache shadows, added `WallpaperRenderer.hibernate()` during HWC Direct video playback, and capped `ImageCache` banner/icon dimensions (`-91%` oversized banner VRAM).
+
+## [3.3-fix.172] - 2026-12-16
+
+### 10-Skill Security, JNI/Rust, ANR & Regression Audit (17 TDD Fixes)
+- Eliminated Rust uninitialized slice UB, switched to non-pinning `GetIntArrayRegion`, hardened native ELF flags (`-fstack-protector-strong`, `_FORTIFY_SOURCE=2`, Full RELRO, NX stack, hidden visibility), added `IntentSecurity`, `LanCompanionServer` DNS-rebinding/CSRF guards, `Media3SessionClient` UID + `512 KB` Parcel cap, and off-thread `FolderStore`/HTTP disconnect/Direct stop ANR fixes. Verified via 3 Perfetto traces (`doFrame` P50 `1.45 ms`, `0` frames `>16.7 ms`).
+
+## [3.3-fix.170 – fix.171] - 2026-12-07 → 2026-12-16
+
+### ADB Bridge & Kuromoji Removal (`-86.8%` APK Size) & Streamlined Lyric Sources
+- **`fix.171`:** Permanently removed the standalone ADB shell bridge (`bridge/`, `LocalBridgeAutoStart`, `SpotifyBridgeProvider`) and Kuromoji IPADIC dictionary (`-13.38 MB` APK, `-32–38 MB` peak Java Heap, `-24.6 MB` bridge process PSS), keeping pure Kana matching (`~3 KB`) and zero-ADB direct media discovery.
+- **`fix.170`:** Removed dead/keyed lyric sources (`SpotifyAccess`, `LyricsPlus`, duplicate `api.betterlyrics.org`) and hid Home decor behind full-coverage `MiniPlayer`.
+
+## [3.3-fix.162 – fix.169] - 2026-12-06
+
+### Zero-Drop HWC `DEVICE` Direct Video Wallpapers & Deep Codebase Audit
+- **`fix.163–167`:** Added `WallpaperDirect` (`SurfaceView` underlay with `HWC DEVICE` composition — `0` dropped frames / `60.0 fps`, launcher CPU `58.3% → 1.4%`, GL mtrack `38.1 → ~20 MB`), `4K` VDEC PixelCopy noise guard, and `15 s` keep-decoder pause/resume with seamless frame seek.
+- **`fix.162`, `fix.168–169`:** Fixed `MiniPlayer` poll ink overwrite, resolved 17 deep-audit stability/security items across LAN server, backup restore, folders, lyrics, and wallpaper deduplication (`WallpaperIntegrity`).
+
 ## [3.3-fix.161] - 2026-12-04
 
 ### Clean Empty Lyrics Stage & Adaptive Dark Ink on Bright/White Song Backgrounds

@@ -31,8 +31,6 @@ public final class ExtraSourcesCheck {
         LiveLyrics.Result result=fromUnison(unison());
         check(result.lyrics!=null && result.lyrics.source().equals("Unison") && result.lyrics.hasWords(),"Unison timed TTML");
         check(result.lyrics.contributor().equals("Contributor") && result.lyrics.sourceUrl().endsWith("/abcdefghijk"),"Unison attribution links");
-        Lyrics converted=JapaneseRomaji.convert(result.lyrics);
-        check(converted.contributor().equals("Contributor") && converted.contributorUrl().equals(result.lyrics.contributorUrl()),"romaji preserves attribution");
         check(fromUnison(unison().put("success",false)).lyrics==null,"false envelope");
         JSONObject wrong=unison();wrong.getJSONObject("data").put("song","Other");check(fromUnison(wrong).lyrics==null,"wrong title");
         wrong=unison();wrong.getJSONObject("data").put("artist","Other Artist");check(fromUnison(wrong).lyrics==null,"no artist substring match");

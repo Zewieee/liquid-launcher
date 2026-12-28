@@ -23,8 +23,6 @@ MAVEN_BASES = (
 )
 
 MAVEN_PATHS = {
-    "kuromoji-core-0.9.0.jar": "com/atilika/kuromoji/kuromoji-core/0.9.0/kuromoji-core-0.9.0.jar",
-    "kuromoji-ipadic-0.9.0.jar": "com/atilika/kuromoji/kuromoji-ipadic/0.9.0/kuromoji-ipadic-0.9.0.jar",
     "snakeyaml-2.7.jar": "org/yaml/snakeyaml/2.7/snakeyaml-2.7.jar",
 }
 
@@ -49,9 +47,7 @@ STRICT_PATTERNS = [
 PROVIDERS = [
     ("LRCLIB", "https://lrclib.net/api/search?track_name=Idol&artist_name=YOASOBI"),
     ("Better Lyrics (Boidu)", "https://lyrics-api.boidu.dev/getLyrics?s=Idol&a=YOASOBI&d=213"),
-    ("Better Lyrics (API)", "https://api.betterlyrics.org/getLyrics?s=Idol&a=YOASOBI&d=213"),
     ("Unison (Better Lyrics)", "https://unison.betterlyrics.org/lyrics?song=Idol&artist=YOASOBI&duration=213"),
-    ("LyricsPlus", "https://lyricsplus.prjktla.my.id/v2/lyrics/get?title=Idol&artist=YOASOBI&duration=213"),
     ("LrcRed (TTML Search)", "https://lrc.red/search.json?q=YOASOBI%20Idol"),
     ("KuGou Direct", "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=YOASOBI%20-%20Idol&duration=213000"),
 ]
@@ -147,7 +143,7 @@ def fetch_pinned_libs() -> None:
 
 
 def check_providers(min_healthy: int = 3) -> None:
-    print("=== Checking 7 Parallel Lyric Providers ===")
+    print("=== Checking Active Parallel Lyric Providers ===")
     ctx = ssl.create_default_context()
     rows = []
     healthy = 0

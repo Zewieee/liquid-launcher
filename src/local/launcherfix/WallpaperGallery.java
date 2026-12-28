@@ -104,7 +104,51 @@ final class WallpaperGallery {
             }
         }
         checkCancelled();
-        return newest(new ArrayList<>(entries.values()));
+        return deduplicateEntries(newest(new ArrayList<>(entries.values())));
+    }
+
+    /** Drops byte-identical duplicate media files from gallery results while preserving newest-first order. */
+    static List<Entry> deduplicateEntries(List<Entry> entries) {
+        if (entries == null || entries.size() < 2) {
+            return entries == null ? Collections.emptyList() : new ArrayList<>(entries);
+        }
+        ArrayList<Entry> unique = new ArrayList<>(entries.size());
+        Set<String> seenPaths = new HashSet<>(entries.size() * 2);
+        java.util.HashMap<Long, List<File>> bySize = new java.util.HashMap<>(entries.size() * 2);
+        for (Entry entry : entries) {
+            if (entry == null) continue;
+            File file = entry.file;
+            if (file == null || !file.isFile() || !file.canRead()) {
+                unique.add(entry);
+                continue;
+            }
+            String canon;
+            try { canon = file.getCanonicalPath(); } catch (IOException ignored) { canon = file.getAbsolutePath(); }
+            if (!seenPaths.add(canon)) continue;
+            long len = file.length();
+            List<File> bucket = bySize.get(len);
+            if (bucket == null) {
+                bucket = new ArrayList<>(1);
+                bucket.add(file);
+                bySize.put(len, bucket);
+                unique.add(entry);
+                continue;
+            }
+            boolean duplicate = false;
+            for (File existing : bucket) {
+                try {
+                    if (WallpaperIntegrity.sameContent(existing, file)) {
+                        duplicate = true;
+                        break;
+                    }
+                } catch (IOException ignored) {}
+            }
+            if (!duplicate) {
+                bucket.add(file);
+                unique.add(entry);
+            }
+        }
+        return unique;
     }
 
     private static Cursor openMediaCursor(Context context, Uri collection, String[] projection) {

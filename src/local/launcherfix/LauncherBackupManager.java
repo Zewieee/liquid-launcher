@@ -219,10 +219,24 @@ final class LauncherBackupManager {
             for (Map.Entry<String, Object> item : items.entrySet()) {
                 String k = item.getKey();
                 Object v = item.getValue();
+                if ("live_wallpaper".equals(storeName) && ("path".equals(k) || "image_fallback".equals(k))) {
+                    if (!(v instanceof String) || !isSafeExternalPathString((String) v, app.getPackageName())) {
+                        continue;
+                    }
+                }
+                if ("launcher_settings".equals(storeName) && "wallpaper_choice".equals(k) && v instanceof String) {
+                    String wc = (String) v;
+                    if ((wc.indexOf('/') >= 0 || wc.indexOf('\\') >= 0)
+                            && !isSafeExternalPathString(wc, app.getPackageName())) {
+                        continue;
+                    }
+                }
                 // Safety guards for device-local file paths when restoring to another TV
                 if ("live_wallpaper".equals(storeName) && "enabled".equals(k) && Boolean.TRUE.equals(v)) {
                     Object pathVal = items.get("path");
-                    if (!(pathVal instanceof String) || !new File((String) pathVal).isFile()) {
+                    if (!(pathVal instanceof String)
+                            || !isSafeExternalPathString((String) pathVal, app.getPackageName())
+                            || !new File((String) pathVal).isFile()) {
                         ed.putBoolean(k, false);
                         continue;
                     }
@@ -235,6 +249,13 @@ final class LauncherBackupManager {
                 }
                 if ("launcher_font".equals(storeName) && "custom_file".equals(k)) {
                     // Never overwrite private font filename pointer unless that exact file exists locally
+                    continue;
+                }
+                // A key whose stored type differs (tampered backup or schema change) would make
+                // every later typed read throw ClassCastException: keep the local value instead.
+                Object current = sp.getAll().get(k);
+                if (current != null && !sameType(current, v)) {
+                    android.util.Log.w("LauncherBackup", "Skipping " + storeName + "/" + k + ": type changed");
                     continue;
                 }
                 putTyped(ed, k, v);
@@ -253,12 +274,14 @@ final class LauncherBackupManager {
                 File f = new File(app.getFilesDir(), FOLDERS_FILE);
                 byte[] prev = f.isFile() ? readAllBytes(f, 262_144) : null;
                 writeAtomic(f, folderBytes);
+                FolderStore.invalidateCache();
                 try {
                     FolderStore.read(app);
                     restoredFolders = true;
                 } catch (IOException invalid) {
                     if (prev != null) writeAtomic(f, prev);
                     else f.delete();
+                    FolderStore.invalidateCache();
                 }
             }
         }
@@ -309,18 +332,31 @@ final class LauncherBackupManager {
         return best;
     }
 
+    static boolean isSafeExternalPathString(String rawPath, String ownPkg) {
+        if (rawPath == null || rawPath.isEmpty()) return false;
+        if (rawPath.indexOf('\0') >= 0 || rawPath.contains("..")) return false;
+        String norm = rawPath.replace('\\', '/');
+        String pkg = (ownPkg == null || ownPkg.isEmpty()) ? "com.gathin.tvhome.liquid" : ownPkg;
+        if (norm.startsWith("/data/data/") || norm.startsWith("/data/user/")
+                || norm.startsWith("/data/user_de/") || norm.contains("/data/data/" + pkg)
+                || norm.contains("/data/user/0/" + pkg)) {
+            return false;
+        }
+        return true;
+    }
+
     private static File[] candidateBackupFiles(Context context) {
-        File dl = null;
-        try {
-            File pub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-            if (pub != null) dl = new File(pub, LauncherBackupPolicy.BACKUP_FILENAME);
-        } catch (Throwable ignored) {}
         File ext = null;
         try {
             File extDir = context.getExternalFilesDir(null);
             if (extDir != null) ext = new File(extDir, LauncherBackupPolicy.BACKUP_FILENAME);
         } catch (Throwable ignored) {}
-        return new File[]{dl, ext};
+        File dl = null;
+        try {
+            File pub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (pub != null) dl = new File(pub, LauncherBackupPolicy.BACKUP_FILENAME);
+        } catch (Throwable ignored) {}
+        return new File[]{ext, dl};
     }
 
     private static File resolveWritableBackupFile(Context context) throws IOException {
@@ -403,6 +439,12 @@ final class LauncherBackupManager {
         return null;
     }
 
+    static boolean sameType(Object current, Object incoming) {
+        if (current == null || incoming == null) return true;
+        if (current instanceof java.util.Set) return incoming instanceof java.util.Set;
+        return current.getClass() == incoming.getClass();
+    }
+
     @SuppressWarnings("unchecked")
     private static void putTyped(SharedPreferences.Editor ed, String k, Object v) {
         if (v instanceof Boolean) ed.putBoolean(k, (Boolean) v);
@@ -423,7 +465,7 @@ final class LauncherBackupManager {
         }
     }
 
-    private static byte[] readAllBytes(File file, int maxBytes) throws IOException {
+    static byte[] readAllBytes(File file, int maxBytes) throws IOException {
         long len = file.length();
         if (len < 0 || len > maxBytes) throw new IOException("File too large");
         byte[] out = new byte[(int) len];
@@ -431,7 +473,7 @@ final class LauncherBackupManager {
             int off = 0;
             while (off < out.length) {
                 int n = in.read(out, off, out.length - off);
-                if (n < 0) break;
+                if (n < 0) throw new IOException("Truncated file: " + file.getName());
                 off += n;
             }
         }

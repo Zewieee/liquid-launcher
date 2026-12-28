@@ -83,7 +83,15 @@ final class MochyMediaBrowser {
     }
     static final String PACKAGE = "com.mochyy.mochymusic";
     private static final String MEDIA_BROWSER_ACTION = "android.media.browse.MediaBrowserService";
-    private static final ComponentName SERVICE = new ComponentName(PACKAGE, PACKAGE + ".playback.MusicService");
+    private static volatile ComponentName sService;
+    private static ComponentName serviceComponent() {
+        ComponentName cn = sService;
+        if (cn == null) {
+            cn = new ComponentName(PACKAGE, PACKAGE + ".playback.MusicService");
+            sService = cn;
+        }
+        return cn;
+    }
     private static final long CONNECT_TIMEOUT_MS = 8000L, PROBE_TIMEOUT_MS = 1800L, RETRY_MS = 15000L, MISSING_RETRY_MS = 300000L;
     private final Context context;
     private final Runnable changed;
@@ -120,11 +128,12 @@ final class MochyMediaBrowser {
         if (delay > 0) { main.postDelayed(retry, delay); return; }
         final long attempt = ++generation;
         try {
-            ServiceInfo service = context.getPackageManager().getServiceInfo(SERVICE, 0);
+            ComponentName svc = serviceComponent();
+            ServiceInfo service = context.getPackageManager().getServiceInfo(svc, 0);
             if (!service.enabled || !service.exported || !service.applicationInfo.enabled)
                 throw new IllegalStateException("Public Mochy service unavailable");
             Intent probeIntent = new Intent(MEDIA_BROWSER_ACTION);
-            probeIntent.setComponent(SERVICE);
+            probeIntent.setComponent(svc);
             final ServiceConnection probe = new ServiceConnection() {
                 @Override
                 public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -162,7 +171,7 @@ final class MochyMediaBrowser {
 
     private void connectBrowser(final long attempt) {
         try {
-            browser = new MediaBrowser(context, SERVICE, new MediaBrowser.ConnectionCallback() {
+            browser = new MediaBrowser(context, serviceComponent(), new MediaBrowser.ConnectionCallback() {
                 @Override public void onConnected() {
                     if (!valid(attempt)) return;
                     try {

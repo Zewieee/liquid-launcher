@@ -5,9 +5,9 @@ public final class WallpaperMotion {
     private WallpaperMotion() {}
 
     public static long durationNanos(String key) {
-        if ("glass-sweep".equals(key)) return 1100000000L;
-        if ("cinematic-drift".equals(key) || "soft-aperture".equals(key)) return 1000000000L;
-        return 1400000000L;
+        if ("glass-sweep".equals(key)) return 1350000000L;
+        if ("fade".equals(key) || "cinematic-drift".equals(key) || "soft-aperture".equals(key)) return 1250000000L;
+        return 1650000000L;
     }
 
     private static final String EASING =

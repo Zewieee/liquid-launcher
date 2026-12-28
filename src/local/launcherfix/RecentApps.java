@@ -20,6 +20,7 @@ final class RecentApps {
     static synchronized void record(Context context, String packageName) {
         if (context == null || packageName == null || !MediaSources.validPackage(packageName)) return;
         if (packageName.equals(context.getPackageName())) return;
+        GenericMediaBrowser.clearPackageCooldown(packageName);
         ensureLoaded(context);
         if (!PACKAGES.isEmpty() && packageName.equals(PACKAGES.get(0))) return;
         PACKAGES.remove(packageName);

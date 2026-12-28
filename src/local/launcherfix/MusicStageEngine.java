@@ -1,21 +1,18 @@
 package local.launcherfix;
 
 /**
- * Pure deterministic simulation & policy engine for the 3 Liquid Glass stage visual styles
+ * Pure deterministic simulation & policy engine for the 2 Liquid Glass stage visual styles
  * (zero Android dependencies — testable directly on JDK 17 and Android ART).
  *
  * Styles:
- * - STYLE_GLASS (0): Original full-bleed cover dissolve (zero overlay cost)
- * - STYLE_VINYL (1): Full smoked atmosphere + rotating vinyl turntable & pivoting tonearm
- * - STYLE_STARFIELD (2): Artwork dissolve + breathing halo rings & 36 floating bokeh light motes
+ * - STYLE_GLASS (0): Clean rounded-square album poster + full-card color-matched atmosphere (zero overlay cost)
+ * - STYLE_VINYL (1): Full-card atmosphere + rotating vinyl turntable & pivoting tonearm balanced in the left poster slot
  */
 final class MusicStageEngine {
     static final int STYLE_GLASS = 0;
     static final int STYLE_VINYL = 1;
-    static final int STYLE_STARFIELD = 2;
-    static final int STYLE_COUNT = 3;
+    static final int STYLE_COUNT = 2;
 
-    static final int MOTE_COUNT = 36;
     static final int DEFAULT_ACCENT_RGB = 0xcde4ff;
 
     private static final float TARGET_SPIN_DEG_PER_SEC = 36f;
@@ -33,34 +30,8 @@ final class MusicStageEngine {
     boolean colorInitialized;
     boolean playing;
 
-    final int moteCount = MOTE_COUNT;
-    final float[] moteX = new float[MOTE_COUNT];
-    final float[] moteY = new float[MOTE_COUNT];
-    final float[] moteBaseX = new float[MOTE_COUNT];
-    final float[] moteSpeedY = new float[MOTE_COUNT];
-    final float[] moteRadiusNorm = new float[MOTE_COUNT];
-    final float[] motePhase = new float[MOTE_COUNT];
-    final float[] moteDepth = new float[MOTE_COUNT];
-
     MusicStageEngine() {
-        initMotes();
         setAccentRgb(DEFAULT_ACCENT_RGB, true);
-    }
-
-    private void initMotes() {
-        // Golden-ratio quasi-random sequence prevents visual clumping and stays 100% deterministic.
-        for (int i = 0; i < MOTE_COUNT; i++) {
-            float hx = (float) ((i * 0.61803398875 + 0.13) % 1.0);
-            float hy = (float) ((i * 0.38196601125 + 0.07) % 1.0);
-            float depth = 0.35f + 0.65f * ((i * 7 + 3) % 11) / 10f;
-            moteBaseX[i] = hx;
-            moteX[i] = hx;
-            moteY[i] = hy;
-            moteDepth[i] = depth;
-            moteSpeedY[i] = 0.018f + 0.036f * depth;
-            moteRadiusNorm[i] = 0.0055f + 0.0145f * depth;
-            motePhase[i] = i * 1.17f;
-        }
     }
 
     static int normalizeStyle(int raw) {
@@ -68,16 +39,11 @@ final class MusicStageEngine {
     }
 
     /**
-     * Migrates legacy 4-style indices saved by fix.155/fix.156:
-     * old 0 (GLASS) -> STYLE_GLASS, old 1 (VINYL) -> STYLE_VINYL,
-     * old 2 (removed) -> STYLE_GLASS, old 3 (STARFIELD) -> STYLE_STARFIELD.
+     * Migrates legacy saved style indices (fix.155..fix.182):
+     * 1 (VINYL) -> STYLE_VINYL; all other indices (GLASS, removed AURORA/STARFIELD/DRIFT) -> STYLE_GLASS.
      */
     static int migrateLegacyStyle(int legacyRaw) {
-        switch (legacyRaw) {
-            case 1: return STYLE_VINYL;
-            case 3: return STYLE_STARFIELD;
-            default: return STYLE_GLASS;
-        }
+        return legacyRaw == 1 ? STYLE_VINYL : STYLE_GLASS;
     }
 
     static int nextStyle(int current) {
@@ -93,11 +59,10 @@ final class MusicStageEngine {
     }
 
     static String label(int style, boolean vi) {
-        switch (normalizeStyle(style)) {
-            case STYLE_VINYL: return vi ? "Đĩa than" : "Vinyl";
-            case STYLE_STARFIELD: return vi ? "Hạt sáng" : "Drift";
-            default: return vi ? "Kính mờ" : "Glass";
+        if (normalizeStyle(style) == STYLE_VINYL) {
+            return vi ? "Đĩa than" : "Vinyl";
         }
+        return vi ? "Kính mờ" : "Glass";
     }
 
     static String pillLabel(int style, boolean vi) {
@@ -105,34 +70,15 @@ final class MusicStageEngine {
     }
 
     /**
-     * Computes proportional vinyl center (cx, cy) and outer radius (r) strictly inside
-     * the upper-left visual window above leftBottom HUD and clear of the right lyrics stage.
+     * Computes proportional vinyl center (cx, cy) and outer radius (r) balanced directly inside
+     * the left square poster corridor (28..282dp on 816x458dp, center x~153.4dp, awake y~169dp, r~114dp)
+     * with tonearm cleanly clear of the right lyrics stage (344dp).
      */
     static float[] vinylGeometry(float w, float h) {
-        float cx = w * 0.285f;
-        float cy = h * 0.335f;
-        float radius = Math.min(w * 0.118f, h * 0.205f);
+        float cx = w * 0.188f;
+        float cy = h * 0.369f;
+        float radius = Math.min(w * 0.140f, h * 0.249f);
         return new float[]{cx, cy, radius};
-    }
-
-    /**
-     * Returns [0.10 .. 1.0] visual attenuation factor so Starfield effects stay lush
-     * on the left stage and outer perimeter while gently clearing the right karaoke lyrics corridor.
-     */
-    static float lyricsCorridorWeight(float xFrac, float yFrac) {
-        if (xFrac <= 0.48f) return 1.0f;
-        float xIn = smoothstep(0.48f, 0.64f, xFrac);
-        float yTop = smoothstep(0.06f, 0.18f, yFrac);
-        float yBot = 1.0f - smoothstep(0.80f, 0.92f, yFrac);
-        float insideCorridor = xIn * yTop * yBot;
-        return 1.0f - 0.90f * insideCorridor;
-    }
-
-    private static float smoothstep(float edge0, float edge1, float x) {
-        if (x <= edge0) return 0f;
-        if (x >= edge1) return 1f;
-        float t = (x - edge0) / (edge1 - edge0);
-        return t * t * (3f - 2f * t);
     }
 
     void setStyle(int nextStyle) {
@@ -233,20 +179,6 @@ final class MusicStageEngine {
         }
 
         phaseSec += dt * (0.20 + 0.80 * activity);
-
-        if (style == STYLE_STARFIELD) {
-            float motionScale = 0.18f + 0.82f * activity;
-            for (int i = 0; i < MOTE_COUNT; i++) {
-                float y = moteY[i] - moteSpeedY[i] * dt * motionScale;
-                if (y < -0.04f) y += 1.08f;
-                moteY[i] = y;
-                float sway = (float) Math.sin(phaseSec * (0.55 + 0.45 * moteDepth[i]) + motePhase[i] + seedOffset) * 0.022f;
-                float x = moteBaseX[i] + sway;
-                if (x < 0f) x = 0f;
-                else if (x > 1f) x = 1f;
-                moteX[i] = x;
-            }
-        }
 
         if (!nextPlaying && activity < 0.004f && spinDegPerSec < 0.15f
                 && tonearmEngage < 0.004f && !isColorMorphing()) {

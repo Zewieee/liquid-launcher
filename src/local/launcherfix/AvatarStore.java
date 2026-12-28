@@ -26,9 +26,13 @@ public final class AvatarStore {
  public static void delete(Context ctx){file(ctx).delete();}
  public static Bitmap normalize(Bitmap source,int orientation)throws IOException{
   if(source==null||source.isRecycled()||source.getWidth()<1||source.getHeight()<1)throw new IOException("Invalid image");
-  Matrix transform=new Matrix();switch(orientation){case 2:transform.setScale(-1,1);break;case 3:transform.setRotate(180);break;case 4:transform.setRotate(180);transform.postScale(-1,1);break;case 5:transform.setRotate(90);transform.postScale(-1,1);break;case 6:transform.setRotate(90);break;case 7:transform.setRotate(-90);transform.postScale(-1,1);break;case 8:transform.setRotate(-90);break;}
-  Bitmap rotated=source;if(!transform.isIdentity())rotated=Bitmap.createBitmap(source,0,0,source.getWidth(),source.getHeight(),transform,true);
-  try{Bitmap out=Bitmap.createBitmap(256,256,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(out);canvas.drawColor(0xff25303b);float side=Math.min(rotated.getWidth(),rotated.getHeight()),x=(rotated.getWidth()-side)/2f,y=(rotated.getHeight()-side)/2f;canvas.drawBitmap(rotated,new Rect(Math.round(x),Math.round(y),Math.round(x+side),Math.round(y+side)),new Rect(0,0,256,256),new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG));return out;}finally{if(rotated!=source)rotated.recycle();}
+  Bitmap sw=WallpaperLoads.toSoftwareCopy(source);
+  if(sw==null||sw.isRecycled())throw new IOException("Invalid image");
+  try{
+   Matrix transform=new Matrix();switch(orientation){case 2:transform.setScale(-1,1);break;case 3:transform.setRotate(180);break;case 4:transform.setRotate(180);transform.postScale(-1,1);break;case 5:transform.setRotate(90);transform.postScale(-1,1);break;case 6:transform.setRotate(90);break;case 7:transform.setRotate(-90);transform.postScale(-1,1);break;case 8:transform.setRotate(-90);break;}
+   Bitmap rotated=sw;if(!transform.isIdentity())rotated=Bitmap.createBitmap(sw,0,0,sw.getWidth(),sw.getHeight(),transform,true);
+   try{Bitmap out=Bitmap.createBitmap(256,256,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(out);canvas.drawColor(0xff25303b);float side=Math.min(rotated.getWidth(),rotated.getHeight()),x=(rotated.getWidth()-side)/2f,y=(rotated.getHeight()-side)/2f;canvas.drawBitmap(rotated,new Rect(Math.round(x),Math.round(y),Math.round(x+side),Math.round(y+side)),new Rect(0,0,256,256),new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG));return out;}finally{if(rotated!=sw)rotated.recycle();}
+  }finally{if(sw!=source&&!sw.isRecycled())sw.recycle();}
  }
  public static Bitmap decode(Context ctx,Uri uri)throws IOException{
   if(uri==null)throw new IOException("No image URI");BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;

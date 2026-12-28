@@ -3,10 +3,13 @@ package local.launcherfix;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.os.Handler;
 import android.util.Log;
+import android.view.PixelCopy;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import com.gathin.tvhome.ControlCenter;
@@ -24,6 +27,7 @@ public final class LiveWallpaper {
     private static Host host;
     private static boolean pickingVideo;
     private static long sequence;
+    private static final long DIRECT_SETTLE_MS = 800L;
 
     private LiveWallpaper() {}
 
@@ -49,6 +53,22 @@ public final class LiveWallpaper {
             Log.w("TvHome.LiveWallpaper", "Could not capture wallpaper preview", error);
         }
         return current.preview;
+    }
+
+    /**
+     * Drop-in for PixelCopy.request(Window, ...): a window copy never contains a SurfaceView layer,
+     * so while the direct video underlay is showing, compose its frame beneath the window copy.
+     */
+    public static void copyWindow(Window window, Bitmap dest, PixelCopy.OnPixelCopyFinishedListener done,
+                                  Handler handler) {
+        Host current = host;
+        WallpaperDirect direct = current != null && !current.closed ? current.direct : null;
+        if (direct != null && window != null && window == current.activity.getWindow()
+                && direct.isShowing()) {
+            direct.copyWindow(window, dest, done, handler);
+        } else {
+            PixelCopy.request(window, dest, done, handler);
+        }
     }
 
     public static boolean blocksImages(WallpaperPlayer player) {
@@ -80,13 +100,36 @@ public final class LiveWallpaper {
             requestVideo(activity, false);
         if (host != null) {
             host.renderer.setResumed(true);
+            if (host.direct != null) {
+                host.direct.resume();
+            } else if (host.directFailedPath != null) {
+                // A failure is scoped to one resume: retry Direct for a steady GL video.
+                host.directFailedPath = null;
+                final Host retry = host;
+                final long token = retry.token;
+                retry.output.postDelayed(() -> retry.enterDirect(token), DIRECT_SETTLE_MS);
+            }
             if (host.waitingImage && host.commit == null && !blocksImages(activity.wallpaperPlayer)
                     && activity.wallpaperPlayer.files.isEmpty()) imageFilesChanged(activity.wallpaperPlayer);
         }
     }
 
     public static void onPause(MainActivity activity) {
-        if (host != null && host.activity == activity) host.renderer.setResumed(false);
+        if (host != null && host.activity == activity) {
+            host.renderer.setResumed(false);
+            if (host.direct != null) host.direct.pause();
+        }
+    }
+
+    /** Coordinates video wallpaper pause/grace-release when an opaque full-screen dialog hides Home's decorView. */
+    public static void onHomeHidden(Activity owner, boolean hidden) {
+        MainActivity activity = owner(owner);
+        if (activity == null) return;
+        if (hidden) {
+            onPause(activity);
+        } else if (activity.started) {
+            onResume(activity);
+        }
     }
 
     public static void onDestroy(MainActivity activity) {
@@ -132,8 +175,12 @@ public final class LiveWallpaper {
         WallpaperLoads.invalidate(player);
         player.showCaption(false);
         current.renderer.setResumed(player.active);
-        current.renderer.video(videoFile, current.token,
-            current.animate, PaperTransition.chosen(activity));
+        final long token = current.token;
+        final boolean animate2 = current.animate;
+        final String effect = PaperTransition.chosen(activity);
+        current.exitDirect(() -> {
+            if (!current.closed && current.token == token) current.renderer.video(videoFile, token, animate2, effect);
+        });
     }
 
     /** Keep the outgoing decoder playing until the chosen image has actually reached the output. */
@@ -242,13 +289,21 @@ public final class LiveWallpaper {
     private static Bitmap initial(MainActivity activity) {
         Bitmap current = activity.wallpaperPlayer.current;
         if (current != null && !current.isRecycled()) {
-            try {
-                float scale = Math.min(1f, Math.min(1280f / current.getWidth(), 720f / current.getHeight()));
-                Bitmap resized = Bitmap.createScaledBitmap(current, Math.max(1, Math.round(current.getWidth() * scale)),
-                    Math.max(1, Math.round(current.getHeight() * scale)), true);
-                return resized == current ? current.copy(Bitmap.Config.ARGB_8888, false) : resized;
-            } catch (RuntimeException | OutOfMemoryError error) {
-                Log.w("TvHome.LiveWallpaper", "Could not seed wallpaper output", error);
+            Bitmap sw = WallpaperLoads.toSoftwareCopy(current);
+            if (sw != null && !sw.isRecycled()) {
+                try {
+                    float scale = Math.min(1f, Math.min(1280f / sw.getWidth(), 720f / sw.getHeight()));
+                    Bitmap resized = Bitmap.createScaledBitmap(sw, Math.max(1, Math.round(sw.getWidth() * scale)),
+                        Math.max(1, Math.round(sw.getHeight() * scale)), true);
+                    if (resized == sw) {
+                        return sw != current ? sw : sw.copy(Bitmap.Config.ARGB_8888, false);
+                    }
+                    if (sw != current && !sw.isRecycled()) sw.recycle();
+                    return resized;
+                } catch (RuntimeException | OutOfMemoryError error) {
+                    if (sw != current && !sw.isRecycled()) sw.recycle();
+                    Log.w("TvHome.LiveWallpaper", "Could not seed wallpaper output", error);
+                }
             }
         }
         return blank(activity.wallpaperPlayer.backgroundColor);
@@ -271,6 +326,11 @@ public final class LiveWallpaper {
         Bitmap preview;
         Commit commit;
         String videoPath;
+        WallpaperDirect direct;
+        boolean directLive, exiting;
+        /** Video whose Direct playback failed in this resume; it stays on GL until the next resume. */
+        String directFailedPath;
+        final java.util.ArrayList<Runnable> afterExit = new java.util.ArrayList<>();
 
         Host(MainActivity activity) {
             this.activity = activity;
@@ -294,8 +354,13 @@ public final class LiveWallpaper {
             waitingImage = true;
             animate = animations(activity);
             activity.wallpaperPlayer.transitioning = true;
-            if (failed) onComplete(token);
-            else renderer.image(target, token, animate, PaperTransition.chosen(activity));
+            if (failed) { onComplete(token); return; }
+            final long expected = token;
+            final boolean animated = animate;
+            final String effect = PaperTransition.chosen(activity);
+            exitDirect(() -> {
+                if (!closed && token == expected) renderer.image(target, expected, animated, effect);
+            });
         }
 
         @Override public void onReady(long value) {
@@ -321,6 +386,8 @@ public final class LiveWallpaper {
                     ControlCenter center = ControlPanelHelper.getActiveCenter();
                     if (center != null && center.open) WallpaperTheme.applyCurrent(center);
                 });
+                final long completed = value;
+                output.postDelayed(() -> enterDirect(completed), DIRECT_SETTLE_MS);
             } else if (commit != null) {
                 Commit publish = commit;
                 commit = null;
@@ -341,6 +408,10 @@ public final class LiveWallpaper {
 
         @Override public void onError(long value, Exception error) {
             if (closed || host != this || (value != token && value != 0)) return;
+            if (direct != null || directLive) {
+                Log.w("TvHome.LiveWallpaper", "GL renderer error ignored while direct playback owns the video", error);
+                return;
+            }
             Log.w("TvHome.LiveWallpaper", "Wallpaper renderer failed", error);
             failed = true;
             if (waitingImage && commit != null) {
@@ -353,11 +424,123 @@ public final class LiveWallpaper {
                 : "Cannot play this video. Restored image wallpaper.", Toast.LENGTH_LONG).show();
         }
 
+        /** Hand a steady GL video to the SurfaceView underlay; GL keeps only one still frame. */
+        void enterDirect(long expected) {
+            if (closed || host != this || token != expected || !video || pendingVideo || waitingImage
+                    || failed || direct != null || exiting || videoPath == null
+                    || videoPath.equals(directFailedPath)
+                    || !activity.started || output.getParent() == null || !output.isAvailable()) return;
+            int width = output.getWidth(), height = output.getHeight();
+            if (width < 1 || height < 1) return;
+            float scale = Math.min(1f, Math.min(960f / width, 540f / height));
+            Bitmap still;
+            try {
+                still = output.getBitmap(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+            } catch (RuntimeException | OutOfMemoryError error) {
+                still = null;
+            }
+            if (still == null) return;
+            preview = still;
+            previewAttempted = true;
+            final Bitmap seed = still;
+            // MStar VDEC (GRM) preempts an older 4K session when a second one opens, and the
+            // victim reports a decoder error. Freeze on this frame and free the GL decoder FIRST.
+            final int frozenAt = renderer.estimatedVideoPositionMs();
+            renderer.image(seed, 0, false, PaperTransition.chosen(activity));
+            direct = new WallpaperDirect(activity.root, output, new File(videoPath), seed,
+                frozenAt, new WallpaperDirect.Listener() {
+                    @Override public void onFirstFrame(WallpaperDirect d) {
+                        if (closed || direct != d) return;
+                        directLive = true;
+                        // GL already holds only the still; drop the TextureView buffers and hibernate EGLContext.
+                        if (output.getParent() instanceof ViewGroup) ((ViewGroup) output.getParent()).removeView(output);
+                        renderer.hibernate();
+                        Log.i("TvHome.LiveWallpaper", "Direct SurfaceView video playback active");
+                    }
+
+                    @Override public void onError(WallpaperDirect d, Exception error) {
+                        if (direct != d) return;
+                        Log.w("TvHome.LiveWallpaper", "Direct video failed; staying on GL renderer", error);
+                        directFailedPath = videoPath;
+                        direct = null;
+                        directLive = false;
+                        exiting = false;
+                        Bitmap fallbackSeed = d.still();
+                        if (fallbackSeed != null && !fallbackSeed.isRecycled()) {
+                            renderer.image(fallbackSeed, 0, false, PaperTransition.chosen(activity));
+                        }
+                        restoreOutput(d);
+                        d.close();
+                        if (closed || host != Host.this) return;
+                        // A selection queued behind an interrupted exit supersedes restarting this video.
+                        if (!afterExit.isEmpty()) runAfterExit();
+                        else if (video) requestVideo(activity, false);
+                    }
+                });
+        }
+
+        /** Runs {@code then} once the GL output is back on top (immediately when not direct). */
+        void exitDirect(Runnable then) {
+            if (direct == null) { then.run(); return; }
+            afterExit.add(then);
+            if (exiting) return;
+            final WallpaperDirect d = direct;
+            if (!directLive) {
+                direct = null;
+                d.close();
+                runAfterExit();
+                return;
+            }
+            exiting = true;
+            d.captureStill(bitmap -> {
+                if (closed) { exiting = false; return; }
+                if (direct != d) {
+                    // Direct was torn down meanwhile (its onError restores the GL output);
+                    // still deliver whatever selection is queued.
+                    exiting = false;
+                    runAfterExit();
+                    return;
+                }
+                Bitmap seed = bitmap != null ? bitmap : d.still();
+                if (seed != null && !seed.isRecycled()) {
+                    renderer.image(seed, 0, false, PaperTransition.chosen(activity));
+                    preview = seed;
+                }
+                direct = null;
+                directLive = false;
+                exiting = false;
+                restoreOutput(d);
+                // Free VDEC before GL opens its decoder; the cover still stays under the output.
+                d.halt();
+                // Keep the underlay until the TextureView has latched a frame above it.
+                // onSurfaceTextureUpdated runs inside the draw traversal: never mutate the view
+                // tree there (ViewGroup.dispatchDraw would read a removed child). Post it.
+                renderer.onNextOutputUpdate(() -> output.post(d::close));
+                output.postDelayed(d::close, 1500L);
+                runAfterExit();
+            });
+        }
+
+        private void runAfterExit() {
+            java.util.ArrayList<Runnable> tasks = new java.util.ArrayList<>(afterExit);
+            afterExit.clear();
+            for (Runnable task : tasks) task.run();
+        }
+
+        private void restoreOutput(WallpaperDirect d) {
+            if (output.getParent() != null) return;
+            int index = d != null ? activity.root.indexOfChild(d.cover) : -1;
+            if (index < 0) index = activity.root.indexOfChild(activity.wallpaperPlayer.image);
+            activity.root.addView(output, index < 0 ? 0 : index + 1, new FrameLayout.LayoutParams(-1, -1));
+        }
+
         void close() {
             if (closed) return;
             closed = true;
             commit = null;
             preview = null;
+            afterExit.clear();
+            if (direct != null) { direct.close(); direct = null; }
             renderer.close();
             if (output.getParent() instanceof ViewGroup) ((ViewGroup) output.getParent()).removeView(output);
         }

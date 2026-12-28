@@ -73,9 +73,9 @@ public final class Fix155Check {
         for (int f = 0; f < 30; f++) eng.step(16L, true);
         frame.eraseColor(0);
         renderer.draw(canvas, 816, 458);
-        long vinylLeftAlpha = sumAlpha(frame, 100, 48, 390, 260);
-        long vinylLyricsAlpha = sumAlpha(frame, 500, 50, 790, 410);
-        check(vinylLeftAlpha > 2_000_000L, "vinyl disc draws richly in upper-left stage: alpha=" + vinylLeftAlpha);
+        long vinylLeftAlpha = sumAlpha(frame, 30, 48, 300, 292);
+        long vinylLyricsAlpha = sumAlpha(frame, 344, 50, 790, 410);
+        check(vinylLeftAlpha > 2_000_000L, "vinyl disc draws richly in left poster slot: alpha=" + vinylLeftAlpha);
         check(vinylLyricsAlpha == 0L, "vinyl disc leaves right lyrics stage 100% untouched: alpha=" + vinylLyricsAlpha);
 
         int vinylBuilds = renderer.shaderRebuilds;
@@ -86,26 +86,6 @@ public final class Fix155Check {
         }
         check(renderer.shaderRebuilds == vinylBuilds,
             "vinyl renders 60 steady frames with ZERO shader reallocations");
-
-        // 3b. Starfield / Luminous Drift mode renders bokeh motes + pulse rings with zero shader churn
-        eng.setStyle(MusicStageEngine.STYLE_STARFIELD);
-        for (int f = 0; f < 30; f++) eng.step(16L, true);
-        frame.eraseColor(0);
-        renderer.draw(canvas, 816, 458);
-        long driftLeftAlpha = sumAlpha(frame, 20, 40, 440, 410);
-        long driftLyricsAlpha = sumAlpha(frame, 520, 80, 780, 380);
-        check(driftLeftAlpha > 150_000L, "drift draws luminous rings & bokeh motes: alpha=" + driftLeftAlpha);
-        check(driftLyricsAlpha < driftLeftAlpha * 0.45,
-            "drift keeps lyrics corridor calm: lyrics=" + driftLyricsAlpha + " left=" + driftLeftAlpha);
-
-        int driftBuilds = renderer.shaderRebuilds;
-        for (int f = 0; f < 60; f++) {
-            eng.step(16L, true);
-            frame.eraseColor(0);
-            renderer.draw(canvas, 816, 458);
-        }
-        check(renderer.shaderRebuilds == driftBuilds,
-            "drift renders 60 steady frames with ZERO shader reallocations");
 
         // 4. MusicBackdropView full-card smoked atmosphere mode (for Vinyl)
         AtomicInteger seq = new AtomicInteger(11);
@@ -135,7 +115,6 @@ public final class Fix155Check {
 
         System.out.println("FIX155_CHECK_OK cases=" + checks
             + " vinyl_alpha=" + vinylLeftAlpha
-            + " drift_ratio=" + String.format(java.util.Locale.US, "%.2f", driftLyricsAlpha / (double) Math.max(1L, driftLeftAlpha))
             + " atmo_luma=" + Math.round(rightLuma));
     }
 }

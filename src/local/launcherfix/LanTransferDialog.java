@@ -25,7 +25,6 @@ import com.gathin.tvhome.Backdrop;
 import com.gathin.tvhome.ClearGlass;
 import com.gathin.tvhome.SettingsPopup;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
@@ -130,7 +129,7 @@ public final class LanTransferDialog {
         final File tempDir;
 
         LanCompanionServer server;
-        boolean closed;
+        volatile boolean closed;
         boolean busyStorage;
         boolean restoreFocus = true;
 
@@ -284,7 +283,7 @@ public final class LanTransferDialog {
                             return processPhoneUpload(kind, fileName, tempFile);
                         }
                     });
-                srv.start();
+                srv.start(java.net.InetAddress.getByName(ip));
                 server = srv;
                 String url = "http://" + ip + ":" + srv.port() + "/" + srv.token() + "/";
                 qrView.setMatrix(QrMatrixEncoder.encode(url));
@@ -298,15 +297,19 @@ public final class LanTransferDialog {
         private String processPhoneUpload(String kind, String fileName, File tempFile) throws IOException {
             if ("wallpaper".equals(kind)) {
                 setStatusAsync((vi ? "Đang xử lý hình nền: " : "Importing wallpaper: ") + fileName);
-                File saved = WallpaperMedia.copy(app, Uri.fromFile(tempFile));
-                WallpaperMedia.publishImported(app, saved);
+                WallpaperMedia.ImportResult res = WallpaperMedia.copyStagedWithResult(app, tempFile, fileName);
+                WallpaperMedia.publishImported(app, res.file);
                 MAIN.post(() -> {
                     if (!owner.isFinishing() && !owner.isDestroyed()) {
                         LiveWallpaper.refresh(owner);
                     }
-                    setStatus((vi ? "✓ Đã áp dụng hình nền: " : "✓ Applied wallpaper: ") + fileName);
+                    setStatus(res.duplicate
+                        ? ((vi ? "✓ Ảnh đã có trong bộ sưu tập: " : "✓ Already in collection: ") + fileName)
+                        : ((vi ? "✓ Đã áp dụng hình nền: " : "✓ Applied wallpaper: ") + fileName));
                 });
-                return (vi ? "Đã áp dụng hình nền " : "Applied wallpaper ") + fileName;
+                return res.duplicate
+                    ? ((vi ? "Ảnh đã có trong bộ sưu tập " : "Already in collection ") + fileName)
+                    : ((vi ? "Đã áp dụng hình nền " : "Applied wallpaper ") + fileName);
             }
             if ("font".equals(kind)) {
                 setStatusAsync((vi ? "Đang nhập phông chữ: " : "Importing font: ") + fileName);
@@ -315,22 +318,20 @@ public final class LanTransferDialog {
                 return (vi ? "Đã áp dụng phông " : "Applied font ") + label;
             }
             if ("backup".equals(kind)) {
-                byte[] data = new byte[(int) tempFile.length()];
-                try (FileInputStream fis = new FileInputStream(tempFile)) {
-                    int off = 0;
-                    while (off < data.length) {
-                        int n = fis.read(data, off, data.length - off);
-                        if (n < 0) break;
-                        off += n;
-                    }
-                }
+                if (closed) throw new IOException("Transfer closed");
+                byte[] data = LauncherBackupManager.readAllBytes(tempFile, (int) LauncherBackupPolicy.MAX_BACKUP_BYTES);
+                // The user may have closed the dialog while the body was uploading.
+                if (closed) throw new IOException("Transfer closed");
                 String json = new String(data, StandardCharsets.UTF_8);
                 LauncherBackupManager.RestoreResult res = LauncherBackupManager.restoreJson(app, json);
                 String summary = formatRestoreSummary(res);
                 MAIN.post(() -> {
-                    setStatus("✓ " + summary);
+                    if (owner.isFinishing() || owner.isDestroyed()) return;
+                    if (!closed) {
+                        setStatus("✓ " + summary);
+                        PopupOptimizer.dismissImmediate(dialog, false);
+                    }
                     Toast.makeText(owner, summary, Toast.LENGTH_SHORT).show();
-                    PopupOptimizer.dismissImmediate(dialog, false);
                     LauncherBackupManager.applyAfterRestoreOnUi(owner);
                 });
                 return summary;

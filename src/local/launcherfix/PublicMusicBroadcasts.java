@@ -211,6 +211,8 @@ final class PublicMusicBroadcasts {
         }
 
         String pkg = resolvePackage(action, extras, previous);
+        // Any app can send these public broadcasts: at least the claimed player must be installed.
+        if (ctx != null && !isInstalled(ctx, pkg)) return previous;
         String label = resolveLabel(ctx, pkg, action);
         String sourceId = stableSourceId(pkg);
 
@@ -229,9 +231,38 @@ final class PublicMusicBroadcasts {
         return snap.durationMs > 0L ? Math.min(snap.durationMs, advanced) : advanced;
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> INSTALLED_CACHE =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> LABEL_CACHE =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void invalidatePackageCache(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return;
+        INSTALLED_CACHE.remove(pkg);
+        LABEL_CACHE.remove(pkg);
+    }
+
+    static boolean isInstalled(Context ctx, String pkg) {
+        if (ctx == null || !MediaSources.validPackage(pkg)) return false;
+        Boolean hit = INSTALLED_CACHE.get(pkg);
+        if (hit != null) return hit;
+        try {
+            ctx.getPackageManager().getApplicationInfo(pkg, 0);
+            if (INSTALLED_CACHE.size() > 128) INSTALLED_CACHE.clear();
+            INSTALLED_CACHE.put(pkg, Boolean.TRUE);
+            return true;
+        } catch (Exception missing) {
+            if (INSTALLED_CACHE.size() > 128) INSTALLED_CACHE.clear();
+            INSTALLED_CACHE.put(pkg, Boolean.FALSE);
+            return false;
+        }
+    }
+
     private static String resolvePackage(String action, Bundle extras, Snapshot previous) {
         String candidate = trimText(firstString(extras, "package", "scrobbling_source", "player"), 120);
-        if (MediaSources.validPackage(candidate)) return candidate;
+        if (MediaSources.validPackage(candidate) && GenericMediaBrowser.looksLikeMediaPlayer(candidate)) {
+            return candidate;
+        }
         if (action.startsWith("com.spotify.music.")) return "com.spotify.music";
         if (action.startsWith("com.miui.player.")) return "com.xiaomi.mimusic2";
         if (previous != null && MediaSources.validPackage(previous.packageName)) return previous.packageName;
@@ -240,11 +271,16 @@ final class PublicMusicBroadcasts {
 
     private static String resolveLabel(Context ctx, String pkg, String action) {
         if (ctx != null && MediaSources.validPackage(pkg)) {
+            String cached = LABEL_CACHE.get(pkg);
+            if (cached != null) return cached;
             try {
                 CharSequence value = ctx.getPackageManager().getApplicationLabel(
                     ctx.getPackageManager().getApplicationInfo(pkg, 0));
                 if (value != null && value.length() > 0) {
-                    return value.subSequence(0, Math.min(80, value.length())).toString();
+                    String resolved = value.subSequence(0, Math.min(80, value.length())).toString();
+                    if (LABEL_CACHE.size() > 128) LABEL_CACHE.clear();
+                    LABEL_CACHE.put(pkg, resolved);
+                    return resolved;
                 }
             } catch (Throwable ignored) {}
         }

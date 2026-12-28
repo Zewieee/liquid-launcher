@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.CornerPathEffect;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -28,8 +29,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
-import android.view.animation.Interpolator;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -43,30 +44,113 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 
 /**
- * Large borderless floating music card with full-bleed left artwork dissolving into an
- * atmospheric color-matched backdrop, word-aligned ruby romaji on all visible lines,
- * real word-timed karaoke, and an auto-resting minimal Liquid Glass HUD.
+ * Compact 816x458dp borderless floating editorial music card (fix.179):
+ * - Seamless color-matched atmospheric blur across the 26dp-rounded floating card
+ * - Clean unobstructed rounded-square album poster on the left (zero play/pause overlay on poster)
+ * - Left-aligned track title & artist directly beneath the poster
+ * - 3-tier editorial lyrics stage on the right (bold main lyric + borderless frosted romaji capsule +
+ *   translation sub-line + cached ARM NEON optical Depth-of-Field bokeh on inactive lines)
+ * - Auto-resting minimal Liquid Glass remote HUD
  */
 public final class MiniPlayer {
     public static final String TAG = "dock_mini_player";
     static final int ARTWORK_DECODE_CAP = 768;
     static final int DARK_INK_COLOR = 0xff0e1014;
-    static final int BRIDGE_BTN_HIDDEN = 0;
-    static final int BRIDGE_BTN_ENABLE = 1;
-    static final int BRIDGE_BTN_PERSIST = 2;
-    private static final long HUD_IDLE_MS = 5000L;
-
-    static int bridgeButtonMode(boolean bridgeConnected, boolean authorized) {
-        if (!bridgeConnected) return BRIDGE_BTN_ENABLE;
-        return authorized ? BRIDGE_BTN_HIDDEN : BRIDGE_BTN_PERSIST;
-    }
-    private static final Interpolator ENTRANCE_EASE = new PathInterpolator(0.20f, 0.92f, 0.28f, 1.0f);
-    private static final Interpolator EXIT_EASE = new PathInterpolator(0.32f, 0.0f, 0.60f, 1.0f);
-    private static final Interpolator HUD_WAKE_EASE = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
-    private static final Interpolator HUD_REST_EASE = new PathInterpolator(0.33f, 0.0f, 0.20f, 1.0f);
+    static final int CARD_WIDTH_DP = 816;
+    static final int CARD_HEIGHT_DP = 458;
+    static final int CARD_CORNER_DP = 26;
+    static final int LEFT_COL_PAD_V_DP = 18;
+    static final boolean HUD_APPLE_MINIMAL = true;
+    static final boolean FORCE_WHITE_INK = true;
+    static final float TIMELINE_IDLE_RADIUS_DP = 2.1f;
+    static final float TIMELINE_FOCUS_RADIUS_DP = 2.6f;
+    static final float SUBTITLE_MAX_WIDTH_FRAC = 0.44f;
+    private static final long HUD_IDLE_MS = 4200L;
+    private static final long AUDIO_LATENCY_LEAD_MS = 65L;
     private static WeakReference<Session> active = new WeakReference<>(null);
 
+    private static final class InterpHolder {
+        static final Interpolator ENTRANCE_EASE = new PathInterpolator(0.16f, 0.88f, 0.24f, 1.0f);
+        static final Interpolator EXIT_EASE = new PathInterpolator(0.36f, 0.0f, 0.56f, 1.0f);
+        static final Interpolator HUD_WAKE_EASE = new PathInterpolator(0.18f, 0.90f, 0.26f, 1.0f);
+        static final Interpolator HUD_REST_EASE = new PathInterpolator(0.30f, 0.0f, 0.20f, 1.0f);
+        static final Interpolator FOCUS_EASE = new PathInterpolator(0.18f, 0.88f, 0.24f, 1.0f);
+    }
+
     private MiniPlayer() {}
+
+    static int computeCardWidth(int availW, float dp) {
+        float safeDp = dp > 0f ? dp : 1f;
+        int targetW = Math.round(CARD_WIDTH_DP * safeDp);
+        if (availW > 0) {
+            targetW = Math.min(targetW, Math.max(Math.round(560f * safeDp), availW - Math.round(48f * safeDp)));
+        }
+        return targetW;
+    }
+
+    static int computeCardHeight(int availH, float dp) {
+        float safeDp = dp > 0f ? dp : 1f;
+        int targetH = Math.round(CARD_HEIGHT_DP * safeDp);
+        if (availH > 0) {
+            targetH = Math.min(targetH, Math.max(Math.round(340f * safeDp), availH - Math.round(36f * safeDp)));
+        }
+        return targetH;
+    }
+
+    static int computeEditorialCoverSize(int cardW, int cardH, float dp) {
+        float safeDp = dp > 0f ? dp : 1f;
+        int w = cardW > 0 ? cardW : Math.round(CARD_WIDTH_DP * safeDp);
+        int h = cardH > 0 ? cardH : Math.round(CARD_HEIGHT_DP * safeDp);
+        int byW = Math.round(w * 0.312f);
+        int byH = Math.round(h * 0.555f);
+        int raw = Math.min(byW, byH);
+        int minPx = Math.round(168f * safeDp);
+        int maxPx = Math.round(320f * safeDp);
+        return Math.max(minPx, Math.min(maxPx, raw));
+    }
+
+    /**
+     * Vertical glide applied to the poster+title showcase when controlsHud fades out at rest,
+     * centering leftShowcase inside the 458dp floating card symmetrically.
+     */
+    static float computeRestShowcaseShift(int controlsHudHeightPx, int controlsTopMarginPx, float dp) {
+        float safeDp = dp > 0f ? dp : 1f;
+        if (controlsHudHeightPx <= 0) {
+            return Math.round(37f * safeDp);
+        }
+        float occupied = Math.max(0, controlsHudHeightPx) + Math.max(0, controlsTopMarginPx);
+        return Math.min(64f * safeDp, Math.round(occupied * 0.5f));
+    }
+
+    /**
+     * Vertical translation aligning the Vinyl stage overlay center with the actual laid-out
+     * coverCard center (handling 1-line and 2-line titles cleanly with zero shader rebuilds).
+     */
+    static float computeVinylBaseOffsetY(int panelW, int panelH, int coverTopInPanelPx, int coverHeightPx) {
+        if (panelW <= 0 || panelH <= 0 || coverHeightPx <= 0) return 0f;
+        float defaultCy = MusicStageEngine.vinylGeometry(panelW, panelH)[1];
+        float actualCoverCy = coverTopInPanelPx + coverHeightPx * 0.5f;
+        return actualCoverCy - defaultCy;
+    }
+
+    /** Policy resolver: locks Music Player ink to always-white when FORCE_WHITE_INK is enabled (fix.185). */
+    static boolean resolveAdaptiveDarkInk(float regionLuma) {
+        return !FORCE_WHITE_INK && MusicBackdropView.isLightBackdropLuma(regionLuma);
+    }
+
+    /**
+     * Unified source arbitration (fix.180):
+     * - Full synced network lyrics always win.
+     * - While network lookup is "loading", hold back single-line appLive to prevent mid-song style flashes.
+     * - Once lookup finishes without synced lyrics, fall back cleanly to appLive or Plain lyrics.
+     */
+    static Lyrics selectEffectiveLyrics(Lyrics netLyrics, String netStatus, Lyrics appLive) {
+        if (netLyrics != null && netLyrics.isSynced()) return netLyrics;
+        if ("loading".equals(netStatus)) return null;
+        if (netLyrics != null && netLyrics.size() > 0) return netLyrics;
+        if (appLive != null && appLive.size() > 0) return appLive;
+        return netLyrics;
+    }
 
     public static View create(Activity owner, View dock, float dp, Typeface font, boolean vi) {
         final View[] ref = new View[1];
@@ -141,14 +225,23 @@ public final class MiniPlayer {
         final FrameLayout panel;
         final MusicBackdropView backdrop;
         final MusicStageEffectView stageEffect;
-        final TextView stageStyleButton, bridgeButton;
+        final LinearLayout leftColumn;
+        final LinearLayout leftShowcase;
+        final FrameLayout coverCard;
+        final ImageView coverArtView;
+        final ImageView coverIdleGlyph;
+        final TextView stageStyleButton;
         final LinearLayout trackHeader;
         final MusicVisualizerView visualizer;
         final LinearLayout controlsHud;
+        final LinearLayout timeRow;
+        final LinearLayout actionRow;
+        final LinearLayout utilityRow;
         final View previousBtn, play, nextBtn;
         final TextView title, subtitle, sourceButton, openAppButton;
         final TextView elapsed, total;
         final Timeline timeline;
+        final FrameLayout rightStage;
         final RubyLyricsView rubyStage;
         final ScrollView plainScroll;
         final GradientDrawable plainFocusBg;
@@ -170,6 +263,8 @@ public final class MiniPlayer {
         WallpaperTheme.Tone baseTone;
         WallpaperTheme.Tone activeTone;
         android.graphics.Bitmap currentArtBitmap;
+        int currentArtGen = -1;
+        int lastCoverSizePx;
         boolean leftDarkInk;
         boolean rightDarkInk;
         SpotifyMetadata.Response currentMedia;
@@ -180,6 +275,7 @@ public final class MiniPlayer {
         Lyrics appLiveData;
         int appLiveIndex = -1;
         boolean usingAppLive;
+        Lyrics displayedSyncedLyrics;
         String lyricStatus = "waiting";
         int lyricIndex = Integer.MIN_VALUE;
         MusicPlayback playback = MusicPlayback.UNKNOWN;
@@ -247,6 +343,14 @@ public final class MiniPlayer {
                         if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
                             return super.dispatchKeyEvent(event);
                         }
+                        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A
+                                || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                            if (action == KeyEvent.ACTION_UP && event.getRepeatCount() == 0 && !event.isCanceled()) {
+                                sendSelected(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                            }
+                            return true;
+                        }
                         if (isDirectionalDpad(code)) {
                             if (action == KeyEvent.ACTION_DOWN) {
                                 absorbedWakeKey = code;
@@ -268,20 +372,17 @@ public final class MiniPlayer {
             dialog.setOwnerActivity(owner);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-            final int cardRadius = px(26);
+            final int cardRadius = px(CARD_CORNER_DP);
             panel = new FrameLayout(owner) {
                 @Override
                 protected void onMeasure(int widthSpec, int heightSpec) {
-                    int availW = MeasureSpec.getSize(widthSpec);
-                    int availH = MeasureSpec.getSize(heightSpec);
-                    int targetW = px(816);
-                    int targetH = px(458);
-                    if (MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED && availW > 0) {
-                        targetW = Math.min(targetW, Math.max(px(560), availW - px(48)));
-                    }
-                    if (MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED && availH > 0) {
-                        targetH = Math.min(targetH, Math.max(px(340), availH - px(36)));
-                    }
+                    int availW = MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED
+                        ? MeasureSpec.getSize(widthSpec) : 0;
+                    int availH = MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED
+                        ? MeasureSpec.getSize(heightSpec) : 0;
+                    int targetW = computeCardWidth(availW, dp);
+                    int targetH = computeCardHeight(availH, dp);
+                    updateResponsiveGeometry(targetW, targetH);
                     super.onMeasure(
                         MeasureSpec.makeMeasureSpec(targetW, MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(targetH, MeasureSpec.EXACTLY)
@@ -299,75 +400,109 @@ public final class MiniPlayer {
             });
             panel.setClipToOutline(true);
 
-            // 1. Seamless full-bleed left artwork + blurred atmospheric right backdrop.
+            // 1. Seamless color-matched atmospheric blur across the entire floating 816x458dp card.
             stageStyle = MusicStageEffectView.loadSavedStyle(owner);
             backdrop = new MusicBackdropView(owner, dp, baseTone);
-            backdrop.setAtmosphereOnly(MusicStageEngine.usesAtmosphereOnly(stageStyle), false);
+            backdrop.setAtmosphereOnly(true, false);
             backdrop.setLumaListener((leftLuma, rightLuma) -> {
                 if (!closed) {
                     applyAdaptiveInk(
-                        MusicBackdropView.isLightBackdropLuma(leftLuma),
-                        MusicBackdropView.isLightBackdropLuma(rightLuma)
+                        resolveAdaptiveDarkInk(leftLuma),
+                        resolveAdaptiveDarkInk(rightLuma)
                     );
                 }
             });
             panel.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
 
-            // 1b. Optional Liquid Glass stage visual layer (Vinyl / Luminous Drift).
+            // 1b. Optional Liquid Glass stage visual layer (Vinyl turntable).
             stageEffect = new MusicStageEffectView(owner, dp);
             stageEffect.setTag("music_stage_effect");
             stageEffect.setStyle(stageStyle);
             panel.addView(stageEffect, new FrameLayout.LayoutParams(-1, -1));
 
-            // 2. Bottom-left track identity + sleek borderless Liquid Glass controls.
-            LinearLayout leftBottom = unclipped(new LinearLayout(owner));
-            leftBottom.setOrientation(LinearLayout.VERTICAL);
-            leftBottom.setGravity(Gravity.BOTTOM | Gravity.START);
-            leftBottom.setPadding(px(34), px(20), px(12), px(24));
-            FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(px(464), -1, Gravity.START | Gravity.BOTTOM);
-            panel.addView(leftBottom, leftLp);
+            // 2. Left editorial showcase column: clean rounded-square poster + title/artist + auto-resting HUD.
+            int initialCardW = px(CARD_WIDTH_DP);
+            int initialCardH = px(CARD_HEIGHT_DP);
+            int initialCover = computeEditorialCoverSize(initialCardW, initialCardH, dp);
+            lastCoverSizePx = initialCover;
+
+            leftColumn = unclipped(new LinearLayout(owner));
+            leftColumn.setOrientation(LinearLayout.VERTICAL);
+            leftColumn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            leftColumn.setPadding(px(28), px(LEFT_COL_PAD_V_DP), px(10), px(LEFT_COL_PAD_V_DP));
+            FrameLayout.LayoutParams leftColLp = new FrameLayout.LayoutParams(
+                Math.max(px(380), initialCover + px(92)), -1, Gravity.START | Gravity.TOP);
+            panel.addView(leftColumn, leftColLp);
+            leftColumn.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> syncVinylAnchor(false));
+
+            leftShowcase = unclipped(new LinearLayout(owner));
+            leftShowcase.setOrientation(LinearLayout.VERTICAL);
+            leftShowcase.setGravity(Gravity.START | Gravity.TOP);
+            leftColumn.addView(leftShowcase, new LinearLayout.LayoutParams(-1, -2));
+
+            final int coverRadius = px(11);
+            coverCard = new FrameLayout(owner);
+            coverCard.setTag("music_cover_card");
+            coverCard.setBackgroundColor(0x1e000000);
+            coverCard.setElevation(px(8));
+            coverCard.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), coverRadius);
+                }
+            });
+            coverCard.setClipToOutline(true);
+
+            coverArtView = new ImageView(owner);
+            coverArtView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            coverCard.addView(coverArtView, new FrameLayout.LayoutParams(-1, -1));
+
+            coverIdleGlyph = new ImageView(owner);
+            coverIdleGlyph.setScaleType(ImageView.ScaleType.CENTER);
+            coverIdleGlyph.setImageDrawable(new Glyph(px(48), 0, 0x42ffffff));
+            coverCard.addView(coverIdleGlyph, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+
+            LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(initialCover, initialCover);
+            leftShowcase.addView(coverCard, coverLp);
+            syncCoverVisibilityForStyle(false);
 
             trackHeader = new LinearLayout(owner);
-            trackHeader.setOrientation(LinearLayout.VERTICAL);
-            trackHeader.setGravity(Gravity.START);
-            title = text(vi ? "Nhạc" : "Music", 23, Color.WHITE);
+            trackHeader.setOrientation(LinearLayout.HORIZONTAL);
+            trackHeader.setGravity(Gravity.BOTTOM | Gravity.START);
+            trackHeader.setBaselineAligned(true);
+            title = text(vi ? "Nhạc" : "Music", 16, Color.WHITE);
+            title.setTextSize(16.5f);
             title.setTypeface(Typeface.DEFAULT_BOLD);
             title.setGravity(Gravity.START);
-            title.setSingleLine(false);
-            title.setMaxLines(2);
-            title.setLineSpacing(px(2), 1f);
-            title.setShadowLayer(px(6), 0f, px(2), 0x8a000000);
-            trackHeader.addView(title, new LinearLayout.LayoutParams(-1, -2));
+            title.setSingleLine(true);
+            title.setShadowLayer(px(3.5f), 0f, px(1f), 0x64000000);
+            trackHeader.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            subtitle = text(vi ? "Điều khiển ứng dụng đang phát" : "Control your media app", 14, 0xdcffffff);
-            subtitle.setGravity(Gravity.START);
-            subtitle.setShadowLayer(px(5), 0f, px(1.5f), 0x80000000);
-            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, -2);
-            subLp.topMargin = px(4);
+            subtitle = text(vi ? "Điều khiển ứng dụng đang phát" : "Control your media app", 11, 0xb8ffffff);
+            subtitle.setTextSize(11.5f);
+            subtitle.setGravity(Gravity.END);
+            subtitle.setSingleLine(true);
+            subtitle.setMaxWidth(Math.round(initialCover * SUBTITLE_MAX_WIDTH_FRAC));
+            subtitle.setShadowLayer(px(2.8f), 0f, px(0.8f), 0x58000000);
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-2, -2);
+            subLp.setMarginStart(px(10));
             trackHeader.addView(subtitle, subLp);
 
             visualizer = new MusicVisualizerView(owner, dp, MusicVisualizerView.MODE_STAGE);
             visualizer.setTag("music_visualizer");
             visualizer.setVisibility(View.GONE);
-            LinearLayout.LayoutParams visLp = new LinearLayout.LayoutParams(-1, px(28));
-            visLp.topMargin = px(10);
-            trackHeader.addView(visualizer, visLp);
-            leftBottom.addView(trackHeader, new LinearLayout.LayoutParams(-1, -2));
+
+            LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(initialCover, -2);
+            headerLp.topMargin = px(14);
+            leftShowcase.addView(trackHeader, headerLp);
 
             controlsHud = unclipped(new LinearLayout(owner));
             controlsHud.setOrientation(LinearLayout.VERTICAL);
             controlsHud.setGravity(Gravity.START);
             LinearLayout.LayoutParams hudLp = new LinearLayout.LayoutParams(-1, -2);
-            hudLp.topMargin = px(12);
-            leftBottom.addView(controlsHud, hudLp);
+            hudLp.topMargin = px(10);
+            leftColumn.addView(controlsHud, hudLp);
 
-            LinearLayout progressRow = unclipped(new LinearLayout(owner));
-            progressRow.setOrientation(LinearLayout.HORIZONTAL);
-            progressRow.setGravity(Gravity.CENTER_VERTICAL);
-            elapsed = text("--:--", 10, 0xc8ffffff);
-            elapsed.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            elapsed.setFontFeatureSettings("tnum");
-            elapsed.setShadowLayer(px(3), 0f, px(1f), 0x66000000);
             timeline = new Timeline(owner, dp);
             timeline.setId(View.generateViewId());
             timeline.setTag("music_timeline");
@@ -391,21 +526,30 @@ public final class MiniPlayer {
                 }
                 return false;
             });
-            total = text("--:--", 10, 0xc8ffffff);
+            controlsHud.addView(timeline, new LinearLayout.LayoutParams(initialCover, px(16)));
+
+            timeRow = new LinearLayout(owner);
+            timeRow.setOrientation(LinearLayout.HORIZONTAL);
+            timeRow.setGravity(Gravity.CENTER_VERTICAL);
+            elapsed = text("--:--", 10, 0xb0ffffff);
+            elapsed.setTextSize(10.5f);
+            elapsed.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            elapsed.setFontFeatureSettings("tnum");
+            elapsed.setShadowLayer(px(2.5f), 0f, px(0.8f), 0x58000000);
+            total = text("--:--", 10, 0xb0ffffff);
+            total.setTextSize(10.5f);
             total.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             total.setFontFeatureSettings("tnum");
-            total.setShadowLayer(px(3), 0f, px(1f), 0x66000000);
-            progressRow.addView(elapsed, new LinearLayout.LayoutParams(-2, px(16)));
-            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(0, px(16), 1f);
-            barLp.setMarginStart(px(8));
-            barLp.setMarginEnd(px(8));
-            progressRow.addView(timeline, barLp);
-            progressRow.addView(total, new LinearLayout.LayoutParams(-2, px(16)));
-            controlsHud.addView(progressRow, new LinearLayout.LayoutParams(-1, px(20)));
+            total.setShadowLayer(px(2.5f), 0f, px(0.8f), 0x58000000);
+            timeRow.addView(elapsed, new LinearLayout.LayoutParams(0, -2, 1f));
+            timeRow.addView(total, new LinearLayout.LayoutParams(-2, -2));
+            LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(initialCover, px(14));
+            timeLp.topMargin = -px(2);
+            controlsHud.addView(timeRow, timeLp);
 
-            LinearLayout actionRow = unclipped(new LinearLayout(owner));
+            actionRow = unclipped(new LinearLayout(owner));
             actionRow.setOrientation(LinearLayout.HORIZONTAL);
-            actionRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            actionRow.setGravity(Gravity.CENTER);
             actionRow.setBaselineAligned(false);
             previousBtn = button(2, KeyEvent.KEYCODE_MEDIA_PREVIOUS, vi ? "Bài trước" : "Previous track", false);
             play = button(1, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, vi ? "Phát / tạm dừng" : "Play / pause", true);
@@ -413,54 +557,63 @@ public final class MiniPlayer {
             actionRow.addView(previousBtn);
             actionRow.addView(play);
             actionRow.addView(nextBtn);
+            LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(initialCover, px(46));
+            actLp.topMargin = px(6);
+            controlsHud.addView(actionRow, actLp);
+
+            utilityRow = unclipped(new LinearLayout(owner));
+            utilityRow.setOrientation(LinearLayout.HORIZONTAL);
+            utilityRow.setGravity(Gravity.CENTER);
+            utilityRow.setBaselineAligned(false);
 
             sourceButton = pillButton(vi ? "Nguồn ▾" : "Source ▾", "music_source",
                 vi ? "Chọn nguồn phát nhạc" : "Choose media source", this::chooseSource);
             sourceButton.setTextSize(10f);
-            sourceButton.setPadding(px(10), 0, px(10), 0);
-            LinearLayout.LayoutParams srcLp = new LinearLayout.LayoutParams(-2, px(30));
-            srcLp.setMarginStart(px(8));
-            sourceButton.setMaxWidth(px(106));
-            actionRow.addView(sourceButton, srcLp);
+            sourceButton.setTextColor(0x9effffff);
+            sourceButton.setPadding(px(7), 0, px(7), 0);
+            sourceButton.setMaxWidth(px(96));
+            utilityRow.addView(sourceButton, new LinearLayout.LayoutParams(-2, px(26)));
 
             stageStyleButton = pillButton(MusicStageEngine.pillLabel(stageStyle, vi), "music_stage_style",
                 vi ? "Đổi hiệu ứng nền phát nhạc" : "Cycle stage visual style", this::cycleStageStyle);
             stageStyleButton.setTextSize(10f);
-            stageStyleButton.setPadding(px(10), 0, px(10), 0);
-            LinearLayout.LayoutParams styleLp = new LinearLayout.LayoutParams(-2, px(30));
-            styleLp.setMarginStart(px(5));
-            actionRow.addView(stageStyleButton, styleLp);
+            stageStyleButton.setTextColor(0x9effffff);
+            stageStyleButton.setPadding(px(7), 0, px(7), 0);
+            LinearLayout.LayoutParams styleLp = new LinearLayout.LayoutParams(-2, px(26));
+            styleLp.setMarginStart(px(4));
+            utilityRow.addView(stageStyleButton, styleLp);
 
             openAppButton = pillButton(vi ? "↗ Mở app" : "↗ Open", "music_open_app",
                 vi ? "Mở ứng dụng nhạc đang phát" : "Open active music app", this::openMusicApp);
             openAppButton.setTextSize(10f);
-            openAppButton.setPadding(px(10), 0, px(10), 0);
+            openAppButton.setTextColor(0x9effffff);
+            openAppButton.setPadding(px(7), 0, px(7), 0);
             openAppButton.setVisibility(View.GONE);
-            LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(-2, px(30));
-            openLp.setMarginStart(px(5));
-            actionRow.addView(openAppButton, openLp);
+            LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(-2, px(26));
+            openLp.setMarginStart(px(4));
+            utilityRow.addView(openAppButton, openLp);
 
-            LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(-1, px(44));
-            actLp.topMargin = px(6);
-            controlsHud.addView(actionRow, actLp);
+            LinearLayout.LayoutParams utilLp = new LinearLayout.LayoutParams(initialCover, px(26));
+            utilLp.topMargin = px(2);
+            controlsHud.addView(utilityRow, utilLp);
 
-            // 3. Right lyric stage (word-aligned ruby romaji + real word karaoke + smooth scroll).
-            FrameLayout rightStage = new FrameLayout(owner);
+            // 3. Right 3-tier editorial lyric stage (bold main + frosted romaji pill + translation + NEON DoF bokeh).
+            rightStage = new FrameLayout(owner);
             rightStage.setClipChildren(true);
             rightStage.setClipToPadding(false);
             FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(-1, -1);
-            rightLp.setMarginStart(px(494));
-            rightLp.setMarginEnd(px(24));
+            rightLp.setMarginStart(Math.max(Math.round(initialCardW * 0.422f), px(28) + initialCover + px(36)));
+            rightLp.setMarginEnd(px(26));
             panel.addView(rightStage, rightLp);
 
             rubyStage = new RubyLyricsView(owner, dp, vi);
+            rubyStage.setLayerType(View.LAYER_TYPE_HARDWARE, null);
             rightStage.addView(rubyStage, new FrameLayout.LayoutParams(-1, -1));
 
             plainScroll = new ScrollView(owner);
             plainScroll.setId(View.generateViewId());
             plainScroll.setTag("music_plain_lyrics");
             plainScroll.setFocusable(true);
-            plainScroll.setContentDescription(vi ? "Lời chưa đồng bộ; dùng lên xuống để cuộn" : "Unsynced lyrics; use up and down to scroll");
             plainScroll.setVerticalScrollBarEnabled(false);
             plainScroll.setClipToPadding(false);
             plainScroll.setPadding(px(4), px(12), px(4), px(16));
@@ -472,21 +625,19 @@ public final class MiniPlayer {
             plainFocus.addState(new int[]{android.R.attr.state_focused}, plainFocusBg);
             plainFocus.addState(new int[]{}, new ColorDrawable(Color.TRANSPARENT));
             plainScroll.setBackground(plainFocus);
+            plainScroll.setContentDescription(vi ? "Lời chưa đồng bộ; dùng lên xuống để đọc từng dòng" : "Unsynced lyrics; use up and down to move between lines");
+            plainScroll.setOnKeyListener((v, keyCode, event) -> {
+                if (keyCode != KeyEvent.KEYCODE_DPAD_UP && keyCode != KeyEvent.KEYCODE_DPAD_DOWN) return false;
+                int delta = keyCode == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1;
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    scheduleHudRest();
+                    return rubyStage.scrollPlain(delta, motionEnabled());
+                }
+                return rubyStage.canScrollPlain(delta);
+            });
             plainView = new RubyLyricsView.Plain(owner, dp);
             plainScroll.addView(plainView, new ScrollView.LayoutParams(-1, -2));
             rightStage.addView(plainScroll, new FrameLayout.LayoutParams(-1, -1));
-
-            // 4. Conditional auto-bridge recovery pill (hidden once persistently authorized).
-            bridgeButton = pillButton(vi ? "Bật cầu nối" : "Enable bridge", "music_bridge_auto",
-                vi ? "Tự bật cầu nối đọc tất cả ứng dụng nhạc trên TV" : "Auto-enable media bridge on this TV",
-                this::enableAutoBridge);
-            bridgeButton.setTextSize(10f);
-            bridgeButton.setPadding(px(10), 0, px(10), 0);
-            syncBridgeButton();
-            FrameLayout.LayoutParams brLp = new FrameLayout.LayoutParams(-2, px(26), Gravity.TOP | Gravity.START);
-            brLp.setMarginStart(px(32));
-            brLp.topMargin = px(14);
-            panel.addView(bridgeButton, brLp);
 
             applyControlTint(activeTone);
             wireFocus();
@@ -512,12 +663,72 @@ public final class MiniPlayer {
                 if (closed || closing) return;
                 applyMetadataResponse(response, connected, null, motionEnabled(), true);
             }, 2000L, ARTWORK_DECODE_CAP);
+            metadata.wakeForInteractiveOpen();
 
             DockMusicPill.Snapshot seeded = DockMusicPill.latestSnapshot(owner);
             if (seeded != null && seeded.response != null) {
                 applyMetadataResponse(seeded.response, seeded.connected, seeded.tone, false, false);
             }
             dialog.setOnDismissListener(ignored -> close());
+        }
+
+        private void updateResponsiveGeometry(int targetW, int targetH) {
+            int coverSize = computeEditorialCoverSize(targetW, targetH, dp);
+            if (coverSize == lastCoverSizePx) return;
+            lastCoverSizePx = coverSize;
+
+            ViewGroup.LayoutParams cLp = coverCard.getLayoutParams();
+            if (cLp != null) {
+                cLp.width = coverSize;
+                cLp.height = coverSize;
+            }
+            ViewGroup.LayoutParams hLp = trackHeader.getLayoutParams();
+            if (hLp != null) {
+                hLp.width = coverSize;
+            }
+            subtitle.setMaxWidth(Math.round(coverSize * SUBTITLE_MAX_WIDTH_FRAC));
+            for (View row : new View[]{timeline, timeRow, actionRow, utilityRow}) {
+                ViewGroup.LayoutParams rLp = row.getLayoutParams();
+                if (rLp != null) rLp.width = coverSize;
+            }
+            FrameLayout.LayoutParams leftLp = (FrameLayout.LayoutParams) leftColumn.getLayoutParams();
+            if (leftLp != null) {
+                leftLp.width = Math.max(px(380), coverSize + px(92));
+            }
+            FrameLayout.LayoutParams rightLp = (FrameLayout.LayoutParams) rightStage.getLayoutParams();
+            if (rightLp != null) {
+                int idealStart = Math.max(Math.round(targetW * 0.422f), px(28) + coverSize + px(36));
+                rightLp.setMarginStart(idealStart);
+                rightLp.setMarginEnd(px(26));
+            }
+        }
+
+        private void syncCoverVisibilityForStyle(boolean animate) {
+            boolean showSquareCover = stageStyle != MusicStageEngine.STYLE_VINYL;
+            coverCard.animate().cancel();
+            if (showSquareCover) {
+                coverCard.setVisibility(View.VISIBLE);
+                if (animate && motionEnabled()) {
+                    coverCard.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(InterpHolder.HUD_WAKE_EASE).start();
+                } else {
+                    coverCard.setAlpha(1f);
+                    coverCard.setScaleX(1f);
+                    coverCard.setScaleY(1f);
+                }
+            } else {
+                if (animate && motionEnabled()) {
+                    coverCard.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(200L)
+                        .setInterpolator(InterpHolder.HUD_REST_EASE)
+                        .withEndAction(() -> {
+                            if (stageStyle == MusicStageEngine.STYLE_VINYL) {
+                                coverCard.setVisibility(View.INVISIBLE);
+                            }
+                        }).start();
+                } else {
+                    coverCard.setAlpha(0f);
+                    coverCard.setVisibility(View.INVISIBLE);
+                }
+            }
         }
 
         private void applyMetadataResponse(SpotifyMetadata.Response response, boolean connected,
@@ -531,7 +742,6 @@ public final class MiniPlayer {
             subtitle.setText(!connected ? (vi ? "Chưa kết nối thông tin nhạc" : "Music info disconnected")
                 : name.isEmpty() ? (vi ? "Mở ứng dụng nhạc và phát một bài" : "Play a track in your music app")
                 : artist.isEmpty() ? response.sourceLabel() : artist);
-            // Dock artwork can seed the popup before its own transport session connects.
             currentMedia = connected && fullResArtwork ? response : null;
             activeSourcePackage = connected && response != null && MediaSources.validPackage(response.source) ? response.source : "";
 
@@ -545,7 +755,6 @@ public final class MiniPlayer {
                 RecentApps.record(owner, response.source);
             }
 
-            syncBridgeButton();
             for (View control : mediaButtons) {
                 int key = Integer.parseInt(control.getTag().toString().substring("music_control_".length()));
                 control.setAlpha(currentMedia != null && MediaSources.supports(response.actions, key, state.playing()) ? 1f : .35f);
@@ -563,18 +772,24 @@ public final class MiniPlayer {
                 activeTone = nextTone;
                 applyControlTint(activeTone);
             }
-            currentArtBitmap = connected ? bitmap : null;
-            MusicBackdropView.estimateRegionLumas(currentArtBitmap,
-                MusicStageEngine.usesAtmosphereOnly(stageStyle), lumaScratch);
-            applyAdaptiveInk(
-                MusicBackdropView.isLightBackdropLuma(lumaScratch[0]),
-                MusicBackdropView.isLightBackdropLuma(lumaScratch[1])
-            );
+            android.graphics.Bitmap nextArt = connected && bitmap != null && !bitmap.isRecycled() ? bitmap : null;
+            int nextArtGen = nextArt != null ? nextArt.getGenerationId() : -1;
+            if (nextArt != currentArtBitmap || nextArtGen != currentArtGen) {
+                currentArtBitmap = nextArt;
+                currentArtGen = nextArtGen;
+                coverArtView.setImageBitmap(currentArtBitmap);
+                coverIdleGlyph.setVisibility(currentArtBitmap == null ? View.VISIBLE : View.GONE);
+                MusicBackdropView.estimateRegionLumas(currentArtBitmap, true, lumaScratch);
+                applyAdaptiveInk(
+                    resolveAdaptiveDarkInk(lumaScratch[0]),
+                    resolveAdaptiveDarkInk(lumaScratch[1])
+                );
+            }
             backdrop.setArtwork(connected ? response.revision : "", currentArtBitmap,
                 activeTone, allowBackdropCrossfade, fullResArtwork);
             stageEffect.setArtwork(currentArtBitmap);
             boolean hasTrack = connected && !name.isEmpty();
-            visualizer.setVisibility(hasTrack ? View.VISIBLE : View.GONE);
+            trackShown = hasTrack;
             String trackSeed = hasTrack ? (response.revision.isEmpty() ? name + "|" + artist : response.revision) : "";
             visualizer.setTrackSeed(trackSeed);
             stageEffect.setTrackSeed(trackSeed);
@@ -641,25 +856,52 @@ public final class MiniPlayer {
             }
         }
 
+        private float currentRestShift() {
+            int hudMarginTop = controlsHud.getLayoutParams() instanceof ViewGroup.MarginLayoutParams
+                ? ((ViewGroup.MarginLayoutParams) controlsHud.getLayoutParams()).topMargin : px(8);
+            return computeRestShowcaseShift(controlsHud.getHeight(), hudMarginTop, dp);
+        }
+
+        private float currentVinylBaseOffsetY() {
+            return computeVinylBaseOffsetY(
+                panel.getWidth(),
+                panel.getHeight(),
+                leftColumn.getTop() + leftShowcase.getTop() + coverCard.getTop(),
+                coverCard.getHeight()
+            );
+        }
+
+        private void syncVinylAnchor(boolean animate) {
+            if (closed || closing) return;
+            float targetY = currentVinylBaseOffsetY() + (hudAwake ? 0f : currentRestShift());
+            stageEffect.animate().cancel();
+            if (animate && motionEnabled()) {
+                stageEffect.animate().setStartDelay(hudAwake ? 0L : 50L).translationY(targetY)
+                    .setDuration(hudAwake ? 240L : 300L).setInterpolator(InterpHolder.HUD_WAKE_EASE).start();
+            } else {
+                stageEffect.setTranslationY(targetY);
+            }
+        }
+
         private void wakeHud(boolean animate) {
             clock.removeCallbacks(restHudTask);
             if (!hudAwake) {
                 hudAwake = true;
                 rubyStage.setHudAwake(true);
-                trackHeader.animate().cancel();
+                leftShowcase.animate().cancel();
                 controlsHud.animate().cancel();
-                bridgeButton.animate().cancel();
+                stageEffect.animate().cancel();
+                float vinylY = currentVinylBaseOffsetY();
                 if (animate && motionEnabled()) {
-                    trackHeader.animate().setStartDelay(0L).translationY(0f).setDuration(240L).setInterpolator(HUD_WAKE_EASE).start();
+                    leftShowcase.animate().setStartDelay(0L).translationY(0f).setDuration(310L).setInterpolator(InterpHolder.HUD_WAKE_EASE).start();
+                    stageEffect.animate().setStartDelay(0L).translationY(vinylY).setDuration(310L).setInterpolator(InterpHolder.HUD_WAKE_EASE).start();
                     controlsHud.setTranslationY(px(8));
-                    controlsHud.animate().setStartDelay(65L).alpha(1f).translationY(0f).setDuration(220L).setInterpolator(HUD_WAKE_EASE).start();
-                    bridgeButton.animate().setStartDelay(55L).alpha(1f).translationY(0f).setDuration(220L).setInterpolator(HUD_WAKE_EASE).start();
+                    controlsHud.animate().setStartDelay(65L).alpha(1f).translationY(0f).setDuration(285L).setInterpolator(InterpHolder.HUD_WAKE_EASE).start();
                 } else {
-                    trackHeader.setTranslationY(0f);
+                    leftShowcase.setTranslationY(0f);
+                    stageEffect.setTranslationY(vinylY);
                     controlsHud.setAlpha(1f);
                     controlsHud.setTranslationY(0f);
-                    bridgeButton.setAlpha(1f);
-                    bridgeButton.setTranslationY(0f);
                 }
             }
             scheduleHudRest();
@@ -674,37 +916,41 @@ public final class MiniPlayer {
             }
             hudAwake = false;
             rubyStage.setHudAwake(false);
-            float drop = controlsHud.getHeight() > 0 ? controlsHud.getHeight() + px(12) : px(68);
-            trackHeader.animate().cancel();
+            float showcaseShift = currentRestShift();
+            float vinylY = currentVinylBaseOffsetY() + showcaseShift;
+            leftShowcase.animate().cancel();
             controlsHud.animate().cancel();
-            bridgeButton.animate().cancel();
+            stageEffect.animate().cancel();
             if (motionEnabled()) {
-                controlsHud.animate().setStartDelay(0L).alpha(0f).translationY(px(8)).setDuration(260L).setInterpolator(HUD_REST_EASE).start();
-                bridgeButton.animate().setStartDelay(0L).alpha(0f).translationY(-px(6)).setDuration(260L).setInterpolator(HUD_REST_EASE).start();
-                trackHeader.animate().setStartDelay(70L).translationY(drop).setDuration(320L).setInterpolator(HUD_WAKE_EASE).start();
+                controlsHud.animate().setStartDelay(0L).alpha(0f).translationY(px(8)).setDuration(310L).setInterpolator(InterpHolder.HUD_REST_EASE).start();
+                leftShowcase.animate().setStartDelay(60L).translationY(showcaseShift).setDuration(380L).setInterpolator(InterpHolder.HUD_WAKE_EASE).start();
+                stageEffect.animate().setStartDelay(60L).translationY(vinylY).setDuration(380L).setInterpolator(InterpHolder.HUD_WAKE_EASE).start();
             } else {
-                trackHeader.setTranslationY(drop);
+                leftShowcase.setTranslationY(showcaseShift);
+                stageEffect.setTranslationY(vinylY);
                 controlsHud.setAlpha(0f);
                 controlsHud.setTranslationY(px(8));
-                bridgeButton.setAlpha(0f);
-                bridgeButton.setTranslationY(-px(6));
             }
         }
 
         private void applyAdaptiveInk(boolean nextLeftDark, boolean nextRightDark) {
+            if (FORCE_WHITE_INK) {
+                nextLeftDark = false;
+                nextRightDark = false;
+            }
             if (nextLeftDark != leftDarkInk) {
                 leftDarkInk = nextLeftDark;
                 int ink = leftDarkInk ? DARK_INK_COLOR : Color.WHITE;
                 title.setTextColor(ink);
-                title.setShadowLayer(leftDarkInk ? px(3) : px(6), 0f,
-                    leftDarkInk ? px(0.5f) : px(2), leftDarkInk ? 0x58ffffff : 0x8a000000);
-                subtitle.setTextColor(leftDarkInk ? 0xcc0e1014 : 0xdcffffff);
-                subtitle.setShadowLayer(leftDarkInk ? px(2.5f) : px(5), 0f,
-                    leftDarkInk ? px(0.5f) : px(1.5f), leftDarkInk ? 0x4cffffff : 0x80000000);
-                int timeColor = leftDarkInk ? 0xc40e1014 : 0xc8ffffff;
-                int timeShadow = leftDarkInk ? 0x44ffffff : 0x66000000;
-                float timeRad = leftDarkInk ? px(2) : px(3);
-                float timeDy = leftDarkInk ? px(0.5f) : px(1f);
+                title.setShadowLayer(leftDarkInk ? px(2f) : px(3f), 0f,
+                    leftDarkInk ? px(0.5f) : px(1f), leftDarkInk ? 0x48ffffff : 0x54000000);
+                subtitle.setTextColor(leftDarkInk ? 0xb20e1014 : 0xb2ffffff);
+                subtitle.setShadowLayer(leftDarkInk ? px(1.8f) : px(2.5f), 0f,
+                    leftDarkInk ? px(0.5f) : px(0.8f), leftDarkInk ? 0x40ffffff : 0x48000000);
+                int timeColor = leftDarkInk ? 0xa80e1014 : 0xa8ffffff;
+                int timeShadow = leftDarkInk ? 0x3cffffff : 0x48000000;
+                float timeRad = leftDarkInk ? px(1.8f) : px(2.5f);
+                float timeDy = leftDarkInk ? px(0.5f) : px(0.8f);
                 elapsed.setTextColor(timeColor);
                 elapsed.setShadowLayer(timeRad, 0f, timeDy, timeShadow);
                 total.setTextColor(timeColor);
@@ -720,11 +966,11 @@ public final class MiniPlayer {
                         }
                     }
                 }
-                int pillText = leftDarkInk ? 0xe80e1014 : 0xeaffffff;
-                int pillShadow = leftDarkInk ? 0x40ffffff : 0x58000000;
-                float pillRad = leftDarkInk ? px(2) : px(3);
-                float pillDy = leftDarkInk ? px(0.5f) : px(1f);
-                for (TextView pill : new TextView[]{bridgeButton, sourceButton, stageStyleButton, openAppButton}) {
+                int pillText = leftDarkInk ? 0x9e0e1014 : 0x9effffff;
+                int pillShadow = leftDarkInk ? 0x38ffffff : 0x44000000;
+                float pillRad = leftDarkInk ? px(1.8f) : px(2.5f);
+                float pillDy = leftDarkInk ? px(0.5f) : px(0.8f);
+                for (TextView pill : new TextView[]{sourceButton, stageStyleButton, openAppButton}) {
                     pill.setTextColor(pillText);
                     pill.setShadowLayer(pillRad, 0f, pillDy, pillShadow);
                 }
@@ -755,22 +1001,21 @@ public final class MiniPlayer {
             for (int i = 0; i < mediaButtons.size(); i++) {
                 View btn = mediaButtons.get(i);
                 boolean primary = btn == play;
-                float rad = px(primary ? 44 : 38) * 0.5f;
+                float rad = px(primary ? 46 : 42) * 0.5f;
                 StateListDrawable bg = new StateListDrawable();
                 Drawable pressed = adaptiveWash(rad, tone, true, leftDarkInk);
                 Drawable focused = adaptiveWash(rad, tone, false, leftDarkInk);
                 GradientDrawable idle = new GradientDrawable();
                 idle.setCornerRadius(rad);
-                idle.setColor(primary ? (leftDarkInk ? 0x1e0e1014 : 0x24ffffff) : Color.TRANSPARENT);
+                idle.setColor(Color.TRANSPARENT);
                 bg.addState(new int[]{android.R.attr.state_pressed}, pressed);
                 bg.addState(new int[]{android.R.attr.state_focused}, focused);
                 bg.addState(new int[]{}, idle);
                 btn.setBackground(bg);
             }
-            stylePill(bridgeButton, px(13), tone, leftDarkInk ? 0x1a0e1014 : 0x22ffffff, leftDarkInk);
-            stylePill(sourceButton, px(15), tone, leftDarkInk ? 0x180e1014 : 0x20ffffff, leftDarkInk);
-            stylePill(stageStyleButton, px(15), tone, leftDarkInk ? 0x180e1014 : 0x20ffffff, leftDarkInk);
-            stylePill(openAppButton, px(15), tone, leftDarkInk ? 0x180e1014 : 0x20ffffff, leftDarkInk);
+            stylePill(sourceButton, px(13), tone, Color.TRANSPARENT, leftDarkInk);
+            stylePill(stageStyleButton, px(13), tone, Color.TRANSPARENT, leftDarkInk);
+            stylePill(openAppButton, px(13), tone, Color.TRANSPARENT, leftDarkInk);
             visualizer.setTone(tone);
             stageEffect.setTone(tone);
         }
@@ -794,46 +1039,50 @@ public final class MiniPlayer {
 
         private void wireFocus() {
             boolean plainVisible = plainScroll.getVisibility() == View.VISIBLE;
-            boolean bridgeVisible = bridgeButton.getVisibility() == View.VISIBLE;
             boolean canSeek = timeline.isFocusable();
-            int actionUpId = canSeek ? timeline.getId() : (bridgeVisible ? bridgeButton.getId() : 0);
+            int actionUpId = canSeek ? timeline.getId() : 0;
 
-            // 1. Optional top-left bridge button (hidden once persistently authorized)
-            if (bridgeVisible) {
-                bridgeButton.setNextFocusLeftId(bridgeButton.getId());
-                bridgeButton.setNextFocusRightId(plainVisible ? plainScroll.getId() : bridgeButton.getId());
-                bridgeButton.setNextFocusUpId(bridgeButton.getId());
-                bridgeButton.setNextFocusDownId(canSeek ? timeline.getId() : play.getId());
-            }
-
-            // 2. Timeline seek row
             if (canSeek) {
                 timeline.setNextFocusLeftId(timeline.getId());
-                timeline.setNextFocusRightId(timeline.getId());
+                timeline.setNextFocusRightId(plainVisible ? plainScroll.getId() : timeline.getId());
                 timeline.setNextFocusDownId(play.getId());
-                timeline.setNextFocusUpId(bridgeVisible ? bridgeButton.getId() : timeline.getId());
+                timeline.setNextFocusUpId(timeline.getId());
             }
 
-            // 3. Single bottom action row (+ plain lyrics scroll on right when unsynced)
-            ArrayList<View> chain = new ArrayList<>(7);
-            chain.add(previousBtn);
-            chain.add(play);
-            chain.add(nextBtn);
-            chain.add(sourceButton);
-            chain.add(stageStyleButton);
-            if (openAppButton.getVisibility() == View.VISIBLE) chain.add(openAppButton);
-            if (plainVisible) chain.add(plainScroll);
+            ArrayList<View> utils = new ArrayList<>(3);
+            utils.add(sourceButton);
+            utils.add(stageStyleButton);
+            if (openAppButton.getVisibility() == View.VISIBLE) utils.add(openAppButton);
 
-            for (int i = 0; i < chain.size(); i++) {
-                View cur = chain.get(i);
-                View left = chain.get(Math.max(0, i - 1));
-                View right = chain.get(Math.min(chain.size() - 1, i + 1));
+            // Row 1: centered transport icons (Prev <-> Play <-> Next)
+            previousBtn.setNextFocusLeftId(previousBtn.getId());
+            previousBtn.setNextFocusRightId(play.getId());
+            previousBtn.setNextFocusUpId(actionUpId != 0 ? actionUpId : previousBtn.getId());
+            previousBtn.setNextFocusDownId(sourceButton.getId());
+
+            play.setNextFocusLeftId(previousBtn.getId());
+            play.setNextFocusRightId(nextBtn.getId());
+            play.setNextFocusUpId(actionUpId != 0 ? actionUpId : play.getId());
+            play.setNextFocusDownId(stageStyleButton.getId());
+
+            nextBtn.setNextFocusLeftId(play.getId());
+            nextBtn.setNextFocusRightId(plainVisible ? plainScroll.getId() : nextBtn.getId());
+            nextBtn.setNextFocusUpId(actionUpId != 0 ? actionUpId : nextBtn.getId());
+            nextBtn.setNextFocusDownId(utils.get(utils.size() - 1).getId());
+
+            // Row 2: centered minimal utility row (Source <-> Glass/Vinyl <-> Open)
+            for (int i = 0; i < utils.size(); i++) {
+                View cur = utils.get(i);
+                View left = i == 0 ? cur : utils.get(i - 1);
+                View right = i == utils.size() - 1 ? (plainVisible ? plainScroll : cur) : utils.get(i + 1);
                 cur.setNextFocusLeftId(left.getId());
                 cur.setNextFocusRightId(right.getId());
-                if (cur != plainScroll) {
-                    cur.setNextFocusUpId(actionUpId != 0 ? actionUpId : cur.getId());
-                    cur.setNextFocusDownId(cur.getId());
-                }
+                cur.setNextFocusUpId(i == 0 ? previousBtn.getId() : (i == 1 ? play.getId() : nextBtn.getId()));
+                cur.setNextFocusDownId(cur.getId());
+            }
+            if (plainVisible) {
+                plainScroll.setNextFocusLeftId(nextBtn.getId());
+                plainScroll.setNextFocusRightId(plainScroll.getId());
             }
         }
 
@@ -843,65 +1092,9 @@ public final class MiniPlayer {
             stageStyle = MusicStageEngine.nextStyle(stageStyle);
             MusicStageEffectView.saveStyle(owner, stageStyle);
             stageStyleButton.setText(MusicStageEngine.pillLabel(stageStyle, vi));
-            boolean atmoOnly = MusicStageEngine.usesAtmosphereOnly(stageStyle);
-            MusicBackdropView.estimateRegionLumas(currentArtBitmap, atmoOnly, lumaScratch);
-            applyAdaptiveInk(
-                MusicBackdropView.isLightBackdropLuma(lumaScratch[0]),
-                MusicBackdropView.isLightBackdropLuma(lumaScratch[1])
-            );
-            backdrop.setAtmosphereOnly(atmoOnly, motionEnabled());
+            syncCoverVisibilityForStyle(true);
             stageEffect.setStyle(stageStyle);
             syncVisualizerState();
-        }
-
-        void syncBridgeButton() {
-            int mode = bridgeButtonMode(SpotifyBridgeProvider.isConnected(), LocalBridgeAutoStart.isAuthorized(owner));
-            boolean show = mode != BRIDGE_BTN_HIDDEN;
-            if (!show && bridgeButton.hasFocus()) play.requestFocus();
-            bridgeButton.setVisibility(show ? View.VISIBLE : View.GONE);
-            if (mode == BRIDGE_BTN_PERSIST) {
-                bridgeButton.setText(vi ? "Lưu tự bật" : "Auto on boot");
-            } else if (mode == BRIDGE_BTN_ENABLE) {
-                bridgeButton.setText(vi ? "Bật cầu nối" : "Enable bridge");
-            }
-        }
-
-        void enableAutoBridge() {
-            if (closed || closing) return;
-            wakeHud(false);
-            bridgeButton.setText(vi ? "Đang nối…" : "Connecting…");
-            LocalBridgeAutoStart.requestStart(owner, status -> {
-                if (closed || closing) return;
-                if (status == LocalBridgeAutoStart.STATUS_WAITING_APPROVAL) {
-                    bridgeButton.setText(vi ? "Duyệt trên TV…" : "Approve on TV…");
-                    Toast.makeText(owner, vi
-                        ? "Tích ô 'Luôn cho phép' rồi bấm OK trên hộp thoại TV"
-                        : "Check 'Always allow' then press OK on the TV dialog", Toast.LENGTH_LONG).show();
-                    return;
-                }
-                syncBridgeButton();
-                wireFocus();
-                if (status == LocalBridgeAutoStart.STATUS_STARTED) {
-                    Toast.makeText(owner, vi
-                        ? "Đã bật cầu nối tự động (tự chạy lại sau tắt/mở TV)"
-                        : "Auto music bridge saved for future TV reboots", Toast.LENGTH_SHORT).show();
-                    if (metadata != null) metadata.select("");
-                } else if (status == LocalBridgeAutoStart.STATUS_STARTED_ONCE) {
-                    Toast.makeText(owner, vi
-                        ? "Đã bật phiên này — bấm 'Lưu tự bật' và tích ô 'Luôn cho phép' để tự chạy sau tắt/mở TV"
-                        : "Enabled for this session — tap 'Auto on boot' and check 'Always allow' for reboots",
-                        Toast.LENGTH_LONG).show();
-                    if (metadata != null) metadata.select("");
-                } else if (status == LocalBridgeAutoStart.STATUS_UNAVAILABLE) {
-                    Toast.makeText(owner, vi
-                        ? "Bật Gỡ lỗi USB / ADB trong Cài đặt nhà phát triển TV"
-                        : "Enable USB / ADB debugging in TV Developer options", Toast.LENGTH_LONG).show();
-                } else {
-                    Toast.makeText(owner, vi
-                        ? "Chưa khởi chạy được cầu nối ADB trên TV, thử lại"
-                        : "Could not start TV ADB bridge; try again", Toast.LENGTH_LONG).show();
-                }
-            });
         }
 
         void openMusicApp() {
@@ -1023,14 +1216,71 @@ public final class MiniPlayer {
             });
         }
 
+        private boolean homeHidden;
+        private void scheduleHomeHide(final int attempt) {
+            clock.postDelayed(() -> {
+                if (closed || closing || homeHidden) return;
+                if (!entranceActive && focusedWindow && backdropCovers()) setHomeHidden(true);
+                else if (attempt < 20) scheduleHomeHide(attempt + 1);
+            }, 200L);
+        }
+        private boolean backdropCovers() {
+            View content = dialog.findViewById(android.R.id.content);
+            if (!(content instanceof ViewGroup) || ((ViewGroup) content).getChildCount() == 0) return false;
+            View root = ((ViewGroup) content).getChildAt(0);
+            if (!(root instanceof ViewGroup) || ((ViewGroup) root).getChildCount() == 0) return false;
+            View flat = ((ViewGroup) root).getChildAt(0);
+            if (!(flat instanceof ViewGroup) || ((ViewGroup) flat).getChildCount() == 0) return false;
+            View image = ((ViewGroup) flat).getChildAt(0);
+            return image instanceof ImageView
+                && ((ImageView) image).getDrawable() != null
+                && image.getAlpha() >= 0.99f && flat.getAlpha() >= 0.99f && root.getAlpha() >= 0.99f
+                && flat.getWidth() >= root.getWidth() && flat.getHeight() >= root.getHeight()
+                && image.getVisibility() == View.VISIBLE && flat.getVisibility() == View.VISIBLE;
+        }
+        private View homeDecor() {
+            Window w = owner.getWindow();
+            return w == null ? null : w.getDecorView();
+        }
+        private void setHomeHidden(boolean hidden) {
+            View decor = homeDecor();
+            if (decor == null || homeHidden == hidden) return;
+            homeHidden = hidden;
+            if (hidden) {
+                LiveWallpaper.onHomeHidden(owner, true);
+                decor.setVisibility(View.INVISIBLE);
+            } else {
+                decor.setVisibility(View.VISIBLE);
+                LiveWallpaper.onHomeHidden(owner, false);
+            }
+            android.util.Log.i("MiniPlayer", "Home hidden=" + hidden);
+        }
+        private void revealHomeThen(Runnable then) {
+            View decor = homeDecor();
+            if (!homeHidden || decor == null) { then.run(); return; }
+            setHomeHidden(false);
+            final boolean[] done = {false};
+            final Runnable once = () -> { if (!done[0]) { done[0] = true; then.run(); } };
+            decor.postOnAnimation(() -> decor.postOnAnimation(() -> decor.postOnAnimation(once)));
+            clock.postDelayed(once, 150L);
+        }
+
         private Lyrics effectiveLyrics() {
-            if (lyricData != null && lyricData.isSynced()) return lyricData;
-            if (appLiveData != null && appLiveData.size() > 0) return appLiveData;
-            return lyricData;
+            return selectEffectiveLyrics(lyricData, lyricStatus, appLiveData);
         }
 
         private boolean showingAppLive() {
             return appLiveData != null && appLiveData.size() > 0 && effectiveLyrics() == appLiveData;
+        }
+
+        private long lyricClockPosition() {
+            long raw = playback.positionAt(SystemClock.elapsedRealtime());
+            if (raw < 0) return raw;
+            if (playback.playing()) {
+                long lead = raw + AUDIO_LATENCY_LEAD_MS;
+                return playback.duration > 0 ? Math.min(playback.duration, lead) : lead;
+            }
+            return raw;
         }
 
         private void syncLyricsStage(boolean liveAppended) {
@@ -1040,10 +1290,17 @@ public final class MiniPlayer {
             usingAppLive = liveNow;
             renderPlain(shown);
             if (liveNow) {
+                displayedSyncedLyrics = null;
                 boolean animate = liveAppended && !modeChanged && playback.playing() && focusedWindow && motionEnabled();
                 lyricIndex = appLiveIndex;
                 rubyStage.updateLiveLyrics(appLiveData, appLiveIndex, animate);
+            } else if (shown != null && shown.isSynced() && displayedSyncedLyrics != null && !modeChanged) {
+                displayedSyncedLyrics = shown;
+                long pos = lyricClockPosition();
+                lyricIndex = pos >= 0 ? shown.indexAt(pos) : Integer.MIN_VALUE;
+                rubyStage.upgradeLyrics(shown, lyricStatus, pos);
             } else {
+                displayedSyncedLyrics = (shown != null && shown.isSynced()) ? shown : null;
                 lyricIndex = Integer.MIN_VALUE;
                 rubyStage.setLyrics(shown, lyricStatus);
             }
@@ -1056,9 +1313,8 @@ public final class MiniPlayer {
             boolean plain = data != null && !data.isSynced();
             if (!plain && plainScroll.hasFocus()) play.requestFocus();
             plainScroll.setVisibility(plain ? View.VISIBLE : View.GONE);
-            rubyStage.setVisibility(plain ? View.GONE : View.VISIBLE);
-            plainView.setLyrics(plain ? data : null);
-            plainScroll.scrollTo(0, 0);
+            rubyStage.setVisibility(View.VISIBLE);
+            plainView.setLyrics(null);
         }
 
         void renderPlayback() {
@@ -1066,6 +1322,7 @@ public final class MiniPlayer {
             rubyStage.removeCallbacks(clockTick);
             if (closed) return;
             long position = playback.positionAt(SystemClock.elapsedRealtime());
+            long lyricPos = lyricClockPosition();
             String elapsedText = MusicPlayback.time(position);
             String totalText = MusicPlayback.time(playback.duration > 0 ? playback.duration : -1);
             if (!TextUtils.equals(elapsed.getText(), elapsedText)) elapsed.setText(elapsedText);
@@ -1074,41 +1331,39 @@ public final class MiniPlayer {
 
             boolean appLive = showingAppLive();
             if (!appLive && (lyricData == null || lyricData.isSynced())) {
-                int index = lyricData == null ? Integer.MIN_VALUE + 1 : lyricData.indexAt(position);
+                int index = lyricData == null ? Integer.MIN_VALUE + 1 : lyricData.indexAt(lyricPos);
                 boolean animate = lyricData != null && lyricIndex >= -1 && index == lyricIndex + 1
                     && playback.playing() && focusedWindow && motionEnabled();
                 lyricIndex = index;
-                double originalCoverage = lyricData == null ? Double.NaN : lyricData.coverageAt(index, position, false);
-                boolean stepped = rubyStage.updatePlayback(index, position, originalCoverage, animate);
+                boolean stepped = rubyStage.updatePlayback(index, lyricPos, Double.NaN, Double.NaN, animate);
                 if (stepped && !motionReported) {
                     motionReported = true;
-                    android.util.Log.i("LiveLyrics", "Line motion active duration=480ms cascade=true");
+                    android.util.Log.i("LiveLyrics", "Line motion active duration=460ms cascade=true");
                 }
             }
 
             boolean playing = playback.playing();
             int glyph = playing ? 4 : 1;
             if (glyph != playGlyph) {
-                ((ImageView) play).setImageDrawable(new Glyph(px(22), glyph, leftDarkInk ? DARK_INK_COLOR : Color.WHITE));
+                ((ImageView) play).setImageDrawable(new Glyph(px(26), glyph, leftDarkInk ? DARK_INK_COLOR : Color.WHITE));
                 playGlyph = glyph;
             }
             String playLabel = playing ? (vi ? "Tạm dừng" : "Pause") : (vi ? "Phát" : "Play");
             if (!TextUtils.equals(play.getContentDescription(), playLabel)) play.setContentDescription(playLabel);
             syncVisualizerState();
             if (focusedWindow && playing && position >= 0) {
-                if (!appLive && lyricData != null && motionEnabled() && lyricData.isActivelySweeping(lyricIndex, position)) {
-                    rubyStage.postOnAnimation(clockTick);
-                } else {
-                    clock.postDelayed(clockTick, appLive || lyricData == null ? 1000L : lyricData.refreshDelay(lyricIndex, position));
-                }
+                long mediaDelay = appLive || lyricData == null ? 1000L : lyricData.nextLineDelay(lyricIndex, lyricPos);
+                clock.postDelayed(clockTick, Math.max(1L, Math.round(mediaDelay / (double) playback.effectiveSpeed())));
             }
         }
 
+        boolean trackShown;
+
         void syncVisualizerState() {
             if (visualizer == null) return;
-            boolean hasTrack = visualizer.getVisibility() == View.VISIBLE;
+            boolean hasTrack = trackShown;
             boolean allowMotion = !closed && !closing && focusedWindow && !entranceActive && hasTrack && motionEnabled();
-            visualizer.setState(hasTrack && playback.playing(), allowMotion);
+            visualizer.setState(false, false);
             if (stageEffect != null) {
                 stageEffect.setState(hasTrack && playback.playing(), allowMotion);
             }
@@ -1159,11 +1414,11 @@ public final class MiniPlayer {
                 target.animate().cancel();
                 if (focused && motionEnabled()) {
                     target.animate().scaleX(scale).scaleY(scale).translationY(-px(1.5f)).translationZ(px(4f))
-                        .setDuration(150L).setInterpolator(new DecelerateInterpolator(1.4f)).withLayer().start();
+                        .setDuration(200L).setInterpolator(InterpHolder.FOCUS_EASE).withLayer().start();
                 } else {
                     target.animate().scaleX(1f).scaleY(1f).translationY(0f).translationZ(0f)
-                        .setDuration(motionEnabled() ? 110L : 0L)
-                        .setInterpolator(new DecelerateInterpolator(1.5f)).withLayer().start();
+                        .setDuration(motionEnabled() ? 150L : 0L)
+                        .setInterpolator(InterpHolder.FOCUS_EASE).withLayer().start();
                 }
             });
         }
@@ -1175,28 +1430,27 @@ public final class MiniPlayer {
             button.setClickable(true);
             button.setContentDescription(label);
             button.setTag("music_control_" + key);
-            button.setImageDrawable(new Glyph(px(primary ? 22 : 18), glyph));
+            button.setImageDrawable(new Glyph(px(primary ? 26 : 22), glyph));
             button.setScaleType(ImageView.ScaleType.CENTER);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(primary ? 44 : 38), px(primary ? 44 : 38));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(primary ? 46 : 42), px(primary ? 46 : 42));
             if (primary) {
-                lp.setMarginStart(px(4));
-                lp.setMarginEnd(px(4));
+                lp.setMarginStart(px(16));
+                lp.setMarginEnd(px(16));
             }
             button.setLayoutParams(lp);
             ConfirmPress press = new ConfirmPress();
             presses.add(press);
             button.setOnFocusChangeListener((view, focused) -> {
                 press.reset();
-                // Keep the press guard and visual focus motion on the same listener.
                 view.animate().cancel();
                 if (focused && motionEnabled()) {
                     view.animate().scaleX(primary ? 1.08f : 1.06f).scaleY(primary ? 1.08f : 1.06f)
-                        .translationY(-px(1.5f)).translationZ(px(4f)).setDuration(150L)
-                        .setInterpolator(new DecelerateInterpolator(1.4f)).withLayer().start();
+                        .translationY(-px(1.5f)).translationZ(px(4f)).setDuration(200L)
+                        .setInterpolator(InterpHolder.FOCUS_EASE).withLayer().start();
                 } else {
                     view.animate().scaleX(1f).scaleY(1f).translationY(0f).translationZ(0f)
-                        .setDuration(motionEnabled() ? 110L : 0L)
-                        .setInterpolator(new DecelerateInterpolator(1.5f)).withLayer().start();
+                        .setDuration(motionEnabled() ? 150L : 0L)
+                        .setInterpolator(InterpHolder.FOCUS_EASE).withLayer().start();
                 }
             });
             button.setOnKeyListener((view, code, event) -> {
@@ -1247,6 +1501,7 @@ public final class MiniPlayer {
             dialog.getWindow().setLayout(-1, -1);
             play.requestFocus();
             scheduleHudRest();
+            scheduleHomeHide(0);
             if (animate) {
                 animTarget.postOnAnimation(() -> {
                     if (closed || closing || !animTarget.isAttachedToWindow()) {
@@ -1260,8 +1515,8 @@ public final class MiniPlayer {
                         .scaleX(1f)
                         .scaleY(1f)
                         .translationY(0f)
-                        .setDuration(340L)
-                        .setInterpolator(ENTRANCE_EASE)
+                        .setDuration(420L)
+                        .setInterpolator(InterpHolder.ENTRANCE_EASE)
                         .withLayer()
                         .withEndAction(() -> {
                             if (!closed) {
@@ -1278,7 +1533,7 @@ public final class MiniPlayer {
                         backdrop.setEntranceActive(false);
                         syncVisualizerState();
                     }
-                }, 400L);
+                }, 490L);
             }
         }
 
@@ -1302,7 +1557,11 @@ public final class MiniPlayer {
             resetLyricMotion();
             backdrop.setEntranceActive(false);
             syncVisualizerState();
+            revealHomeThen(this::runExitAnimation);
+        }
 
+        private void runExitAnimation() {
+            if (closed) return;
             final View animTarget = resolveAnimTarget();
             View flatView = null;
             if (animTarget.getParent() instanceof ViewGroup) {
@@ -1316,8 +1575,8 @@ public final class MiniPlayer {
                 flatView.animate().cancel();
                 flatView.animate()
                     .alpha(0f)
-                    .setDuration(230L)
-                    .setInterpolator(EXIT_EASE)
+                    .setDuration(290L)
+                    .setInterpolator(InterpHolder.EXIT_EASE)
                     .start();
             }
             animTarget.animate().cancel();
@@ -1326,27 +1585,23 @@ public final class MiniPlayer {
                 .scaleX(0.962f)
                 .scaleY(0.962f)
                 .translationY(px(10))
-                .setDuration(230L)
-                .setInterpolator(EXIT_EASE)
+                .setDuration(290L)
+                .setInterpolator(InterpHolder.EXIT_EASE)
                 .withLayer()
                 .withEndAction(this::finishDismiss)
                 .start();
-            clock.postDelayed(this::finishDismiss, 290L);
+            clock.postDelayed(this::finishDismiss, 355L);
         }
 
         void finishDismiss() {
-            if (!closed) {
-                close();
-            }
             try {
                 if (dialog.isShowing()) dialog.dismiss();
             } catch (Throwable ignored) {}
+            if (!closed) {
+                close();
+            }
             if (!owner.isFinishing() && !owner.isDestroyed()) {
-                Window w = owner.getWindow();
-                View decor = w == null ? null : w.getDecorView();
-                if (decor != null) {
-                    decor.postDelayed(() -> MemoryTrimmer.flushGpuCaches(10), 220L);
-                }
+                MemoryTrimmer.schedulePostPopupGpuTrim();
             }
         }
 
@@ -1354,6 +1609,7 @@ public final class MiniPlayer {
 
         void close() {
             if (closed) return;
+            setHomeHidden(false);
             closed = true;
             closing = false;
             mainFocused = false;
@@ -1372,18 +1628,24 @@ public final class MiniPlayer {
                 ((View) panel.getParent()).animate().cancel();
             }
             panel.animate().cancel();
-            bridgeButton.animate().cancel();
+            stageEffect.animate().cancel();
+            leftShowcase.animate().cancel();
+            coverCard.animate().cancel();
             trackHeader.animate().cancel();
             controlsHud.animate().cancel();
+            coverArtView.setImageDrawable(null);
             currentArtBitmap = null;
+            displayedSyncedLyrics = null;
             backdrop.release();
-            dismissQuietly(sourceDialog); sourceDialog = null;
+            dismissQuietly(sourceDialog);
+            sourceDialog = null;
             if (active.get() == this) active = new WeakReference<>(null);
             if (!lifecycleClose && !owner.isFinishing() && !owner.isDestroyed()) {
                 owner.onUserInteraction();
                 CrystalSoundEngine.scheduleAmbientCheck(owner);
                 View anchor = origin.get();
                 if (anchor != null && anchor.isAttachedToWindow()) anchor.requestFocus();
+                MemoryTrimmer.schedulePostPopupGpuTrim();
             }
         }
     }
@@ -1414,18 +1676,19 @@ public final class MiniPlayer {
             float pad = focused ? timelineFocusPadDp() * density : 0f;
             float left = pad, right = Math.max(left + 1f, getWidth() - pad);
             float trackW = right - left;
-            float radius = (focused ? 2.2f : 1.5f) * density, middle = getHeight() / 2f;
+            float radius = (focused ? TIMELINE_FOCUS_RADIUS_DP : TIMELINE_IDLE_RADIUS_DP) * density;
+            float middle = getHeight() / 2f;
             bounds.set(left, middle - radius, right, middle + radius);
             paint.setColor(darkInk
                 ? (focused ? 0x480e1014 : 0x2e0e1014)
-                : (focused ? 0x58ffffff : 0x40ffffff));
+                : (focused ? 0x5cffffff : 0x44ffffff));
             canvas.drawRoundRect(bounds, radius, radius, paint);
             float filledRight = left + trackW * progress;
             if (progress > 0f) {
                 bounds.set(left, middle - radius, Math.max(left + radius * 2f, filledRight), middle + radius);
                 paint.setColor(darkInk
-                    ? (focused ? DARK_INK_COLOR : 0xeb0e1014)
-                    : (focused ? 0xffffffff : 0xf8ffffff));
+                    ? (focused ? DARK_INK_COLOR : 0xf20e1014)
+                    : (focused ? 0xffffffff : 0xfaffffff));
                 canvas.drawRoundRect(bounds, radius, radius, paint);
             }
             if (focused) {
@@ -1439,6 +1702,8 @@ public final class MiniPlayer {
     }
 
     private static final class Glyph extends Drawable {
+        private static final CornerPathEffect PLAY_CORNER = new CornerPathEffect(2.4f);
+        private static final CornerPathEffect CHEVRON_CORNER = new CornerPathEffect(1.8f);
         final int size, kind;
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Path path = new Path();
@@ -1468,6 +1733,7 @@ public final class MiniPlayer {
             canvas.scale(s / 24f, s / 24f);
             path.reset();
             if (kind == 0) {
+                paint.setPathEffect(null);
                 path.moveTo(8, 6); path.lineTo(19, 3); path.lineTo(19, 7); path.lineTo(8, 10); path.close();
                 canvas.drawPath(path, paint);
                 canvas.drawRect(8, 7, 10, 18, paint);
@@ -1475,17 +1741,23 @@ public final class MiniPlayer {
                 canvas.drawOval(3, 16, 10, 21, paint);
                 canvas.drawOval(12, 13, 19, 18, paint);
             } else if (kind == 1) {
-                path.moveTo(6.5f, 3.5f); path.lineTo(20.5f, 12f); path.lineTo(6.5f, 20.5f); path.close();
+                paint.setPathEffect(PLAY_CORNER);
+                path.moveTo(6.2f, 3.2f); path.lineTo(20.8f, 12f); path.lineTo(6.2f, 20.8f); path.close();
                 canvas.drawPath(path, paint);
+                paint.setPathEffect(null);
             } else if (kind == 4) {
-                canvas.drawRoundRect(5.5f, 4f, 9.8f, 20f, 1.4f, 1.4f, paint);
-                canvas.drawRoundRect(14.2f, 4f, 18.5f, 20f, 1.4f, 1.4f, paint);
+                paint.setPathEffect(null);
+                canvas.drawRoundRect(5.6f, 3.6f, 10.2f, 20.4f, 2.0f, 2.0f, paint);
+                canvas.drawRoundRect(13.8f, 3.6f, 18.4f, 20.4f, 2.0f, 2.0f, paint);
             } else {
                 if (kind == 2) { canvas.translate(24, 0); canvas.scale(-1, 1); }
-                path.moveTo(2, 5.5f); path.lineTo(11, 12); path.lineTo(2, 18.5f); path.close();
-                path.moveTo(10.5f, 5.5f); path.lineTo(19.5f, 12); path.lineTo(10.5f, 18.5f); path.close();
+                paint.setPathEffect(CHEVRON_CORNER);
+                path.moveTo(2.2f, 5.2f); path.lineTo(12.4f, 12f); path.lineTo(2.2f, 18.8f); path.close();
                 canvas.drawPath(path, paint);
-                canvas.drawRoundRect(20f, 5.5f, 22.8f, 18.5f, 1.2f, 1.2f, paint);
+                path.reset();
+                path.moveTo(11.4f, 5.2f); path.lineTo(21.6f, 12f); path.lineTo(11.4f, 18.8f); path.close();
+                canvas.drawPath(path, paint);
+                paint.setPathEffect(null);
             }
             canvas.restore();
         }

@@ -87,20 +87,20 @@ public final class Fix149AuditCheck {
         check(ttmlParsed != null && ttmlParsed.size() == 2, "TTML accepts dur attr and +10s MV tail");
         check("Hello world".equals(ttmlParsed.at(0)), "TTML preserves inter-span space across pretty-printed newline");
 
-        // 6. LyricMatch: pure-Kanji dedup & non-greedy CV strip & null-safe searchTitle
+        // 6. LyricMatch: pure-Kana dedup & non-greedy CV strip & null-safe searchTitle
         LyricMatch matcher = new LyricMatch();
-        check("怪物".equals(matcher.dedupeBilingualTitle("怪物 - Kaibutsu")),
-            "pure-Kanji bilingual title deduplicated");
-        check("白日".equals(matcher.dedupeBilingualTitle("白日 – Hakujitsu")),
-            "en-dash pure-Kanji bilingual title deduplicated");
+        check("アイドル".equals(matcher.dedupeBilingualTitle("アイドル - Aidoru")),
+            "pure-Kana bilingual title deduplicated");
+        check("イナイセカイ".equals(matcher.dedupeBilingualTitle("イナイセカイ – Inai Sekai")),
+            "en-dash pure-Kana bilingual title deduplicated");
         String strippedArtist = LyricMatch.stripArtistNoise("A (CV. X) & B (CV. Y)");
         check(strippedArtist.contains("A") && strippedArtist.contains("B") && !strippedArtist.contains("CV"),
             "stripArtistNoise non-greedy preserves second artist");
         check("Song".equals(LyricMatch.searchTitle("Song", null)), "searchTitle null-safe artist");
 
         // 7. JapaneseRomaji: sokuon doesn't double punctuation
-        Lyrics jpPunct = JapaneseRomaji.convert(Lyrics.parse("[00:01.00]あっ！"));
-        check(jpPunct != null && jpPunct.romajiAt(0) != null && !jpPunct.romajiAt(0).contains("!!"),
+        String jpPunct = JapaneseRomaji.kana("あっ！");
+        check(jpPunct != null && !jpPunct.contains("!!") && !jpPunct.contains("！！"),
             "sokuon does not double punctuation");
 
         // 8. LiveLyrics.retryDelay capped at <= 300_000ms

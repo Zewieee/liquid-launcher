@@ -66,6 +66,8 @@ public final class WallpaperVideo {
         wake = () -> { if (!released && resumed) invalidate.run(); };
         vertices.put(new float[]{0, 0, 1, 0, 0, 1, 1, 1}).position(0);
         try {
+            if (!WallpaperIntegrity.deepCheck(this.context, file))
+                throw new IOException("Wallpaper file was modified outside the launcher");
             // Keep the inode, not just its filename: an import atomically replaces that name.
             fileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
             program = createProgram();
@@ -189,6 +191,18 @@ public final class WallpaperVideo {
         if (program != 0) GLES20.glDeleteProgram(program);
         output = framebuffer = program = 0;
         outputValid = false;
+    }
+
+    /** GL worker only: last sampled playback position of the displayed decoder, or -1. */
+    int playbackPositionMs() {
+        Decoder d = primary;
+        return d != null && d.prepared && d.hasFrame ? d.observedPosition : -1;
+    }
+
+    /** GL worker only: duration of the displayed decoder, or 0 when unknown. */
+    int playbackDurationMs() {
+        Decoder d = primary;
+        return d != null && d.prepared ? d.duration : 0;
     }
 
     private void fail(Exception error) {

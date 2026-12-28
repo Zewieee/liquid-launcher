@@ -39,11 +39,6 @@ public final class KaraokeCheck {
         rejected(file(body).replace("metadata: {title: Song, artist: Artist}","metadata: &x {title: Song, artist: Artist}\nother: [*x]"),"aliases");
         Lyrics unicode=parse(file("- text: '😀a'\n  start_ms: 0\n  end_ms: 2000\n  words: [{text: '😀a', start_ms: 0, end_ms: 2000}]\n"));
         check(unicode.coverageAt(0,1000,false)==1,"Unicode codepoint coverage");
-        String japanese=file("- text: '今日は晴れです'\n  start_ms: 0\n  end_ms: 4000\n  words: [{text: '今日は', start_ms: 0, end_ms: 2000}, {text: '晴れです', start_ms: 2000, end_ms: 4000}]\n");
-        Lyrics romaji=JapaneseRomaji.convert(parse(japanese));
-        check(romaji.romajiAt(0).equals("kyou wa hare desu"),"romaji text preserved");
-        check(!Double.isNaN(romaji.coverageAt(0,1000,true)),"mapped romaji timing");
-        check(romaji.coverageAt(0,3000,true)>romaji.coverageAt(0,1000,true),"romaji advances");
         System.out.println("KARAOKE_CHECK_OK cases="+checks);
     }
 }

@@ -19,10 +19,15 @@ import java.util.WeakHashMap;
 
 /** ConstantState only: never retains View callbacks. Returned Drawables are independent. */
 public final class ImageCache {
-    private static final int LIMIT=3*1024*1024;
+    private static final int LIMIT=2*1024*1024;
+    static final int MAX_BANNER_W = 320;
+    static final int MAX_BANNER_H = 180;
+    static final int MAX_ICON_SIDE = 192;
     private static final class Stored {final Drawable.ConstantState state;final int bytes;Stored(Drawable.ConstantState s,int b){state=s;bytes=b;}}
-    private static final LruCache<String,Stored> IMAGES=new LruCache<String,Stored>(LIMIT){@Override protected int sizeOf(String key,Stored value){return value.bytes;}};
-    private static final LruCache<String,String> LABELS=new LruCache<>(96);
+    private static final class Holder {
+        static final LruCache<String,Stored> IMAGES=new LruCache<String,Stored>(LIMIT){@Override protected int sizeOf(String key,Stored value){return value.bytes;}};
+        static final LruCache<String,String> LABELS=new LruCache<>(96);
+    }
     private static final Map<Drawable,String> TOKENS=new WeakHashMap<>();
     private static final Map<String,Long> VERSIONS=new HashMap<>();
     private static long serial;
@@ -30,7 +35,7 @@ public final class ImageCache {
     public static String configuration(Context c){return c.getResources().getConfiguration().toString();}
     private static synchronized long version(String pkg){
         Long value=VERSIONS.get(pkg);
-        if(value==null){if(VERSIONS.size()>512){IMAGES.evictAll();LABELS.evictAll();VERSIONS.clear();}value=++serial;VERSIONS.put(pkg,value);}
+        if(value==null){if(VERSIONS.size()>512){Holder.IMAGES.evictAll();Holder.LABELS.evictAll();VERSIONS.clear();}value=++serial;VERSIONS.put(pkg,value);}
         return value;
     }
     private static String key(Context c,ResolveInfo info){
@@ -50,15 +55,46 @@ public final class ImageCache {
         return hit(c.getResources(),key);
     }
     private static Drawable hit(android.content.res.Resources resources,String key){
-        Stored stored=IMAGES.get(key);if(stored==null)return null;
+        Stored stored=Holder.IMAGES.get(key);if(stored==null)return null;
         Drawable d=stored.state.newDrawable(resources).mutate();synchronized(TOKENS){TOKENS.put(d,key);}return d;
+    }
+    static boolean shouldClampKey(String key){
+        return key!=null && !key.startsWith("@resource|");
+    }
+    static boolean isBannerKey(String key){
+        return key!=null && (key.endsWith("|banner") || key.contains("|banner|"));
+    }
+    static int[] computeClampedDimensions(int srcW,int srcH,boolean isBanner){
+        if(srcW<=0||srcH<=0)return new int[]{Math.max(1,srcW),Math.max(1,srcH)};
+        int maxW=isBanner?MAX_BANNER_W:MAX_ICON_SIDE;
+        int maxH=isBanner?MAX_BANNER_H:MAX_ICON_SIDE;
+        if(srcW<=maxW && srcH<=maxH)return new int[]{srcW,srcH};
+        float scale=Math.min(maxW/(float)srcW,maxH/(float)srcH);
+        return new int[]{Math.max(1,Math.round(srcW*scale)),Math.max(1,Math.round(srcH*scale))};
+    }
+    static Drawable clampDrawable(android.content.res.Resources resources,String key,Drawable d){
+        if(d==null||!shouldClampKey(key)||!(d instanceof BitmapDrawable))return d;
+        Bitmap src=((BitmapDrawable)d).getBitmap();
+        if(src==null||src.isRecycled())return d;
+        int w=src.getWidth(),h=src.getHeight();
+        boolean banner=isBannerKey(key)||(w>MAX_ICON_SIDE && w>h*5/4);
+        int[] target=computeClampedDimensions(w,h,banner);
+        if(target[0]>=w && target[1]>=h)return d;
+        try{
+            Bitmap scaled=Bitmap.createScaledBitmap(src,target[0],target[1],true);
+            if(scaled==null||scaled==src)return d;
+            return resources!=null?new BitmapDrawable(resources,scaled):new BitmapDrawable(scaled);
+        }catch(OutOfMemoryError|RuntimeException ignored){
+            return d;
+        }
     }
     private static Drawable keep(android.content.res.Resources resources,String key,Drawable d){
         if(d==null)return null;
+        d=clampDrawable(resources,key,d);
         Drawable.ConstantState state=d.getConstantState();int bytes=weight(d);
         Drawable out=d;
         if(state!=null && bytes<=1024*1024){
-            IMAGES.put(key,new Stored(state,bytes));
+            Holder.IMAGES.put(key,new Stored(state,bytes));
             Drawable fresh=resources!=null?state.newDrawable(resources):state.newDrawable();
             if(fresh!=null)out=fresh.mutate();
         }
@@ -89,8 +125,8 @@ public final class ImageCache {
     }
     public static CharSequence label(Context c,ResolveInfo info,PackageManager pm){
         String key=key(c,info);if(key==null)return "";
-        key=key+"|label";String value=LABELS.get(key);
-        if(value==null){value=String.valueOf(info.loadLabel(pm));LABELS.put(key,value);}return value;
+        key=key+"|label";String value=Holder.LABELS.get(key);
+        if(value==null){value=String.valueOf(info.loadLabel(pm));Holder.LABELS.put(key,value);}return value;
     }
     public static String token(Drawable d){
         if(d==null)return "null";
@@ -108,8 +144,8 @@ public final class ImageCache {
         if(pkg==null||pkg.isEmpty())return;
         VERSIONS.put(pkg,++serial);
         String prefix=pkg+"|",mid="|"+pkg+"|",packApp="|packApp|"+pkg+"/";
-        for(String key:IMAGES.snapshot().keySet())if(key.startsWith(prefix)||key.contains(mid)||key.contains(packApp))IMAGES.remove(key);
-        for(String key:LABELS.snapshot().keySet())if(key.startsWith(prefix))LABELS.remove(key);
+        for(String key:Holder.IMAGES.snapshot().keySet())if(key.startsWith(prefix)||key.contains(mid)||key.contains(packApp))Holder.IMAGES.remove(key);
+        for(String key:Holder.LABELS.snapshot().keySet())if(key.startsWith(prefix))Holder.LABELS.remove(key);
     }
-    public static void trim(int level){if(level>=20||level==10||level==15){IMAGES.evictAll();LABELS.evictAll();}else if(level>=5)IMAGES.trimToSize(LIMIT/2);}
+    public static void trim(int level){if(level>=20||level==10||level==15){Holder.IMAGES.evictAll();Holder.LABELS.evictAll();}else if(level>=5)Holder.IMAGES.trimToSize(LIMIT/2);}
 }

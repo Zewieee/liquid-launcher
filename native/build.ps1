@@ -41,20 +41,27 @@ foreach ($target in $targets) {
     $objectDir = Join-Path $release "build\jni\$($target.Abi)"
     New-Item -ItemType Directory -Force -Path $objectDir | Out-Null
     $object = Join-Path $objectDir 'pixels_jni.o'
-    & $clang "--target=$($target.Clang)" -O2 -fPIC -Wall -Wextra -Werror -c (Join-Path $PSScriptRoot 'src\pixels_jni.c') -o $object
+    $clangSimd = @('-O3', '-ffp-contract=off')
+    if ($target.Abi -eq 'armeabi-v7a') { $clangSimd = @('-O3', '-mfpu=neon', '-ffp-contract=off') }
+    & $clang "--target=$($target.Clang)" @clangSimd -fPIC -fvisibility=hidden -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wall -Wextra -Werror -c (Join-Path $PSScriptRoot 'src\pixels_jni.c') -o $object
     if ($LASTEXITCODE -ne 0) { throw 'JNI adapter compilation failed' }
 
-    & $cargo +1.85.1 rustc --release --locked --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') --target $target.Rust -- -C "link-arg=--target=$($target.Clang)" -C 'link-arg=-Wl,-z,max-page-size=16384' -C "link-arg=$object"
+    $relDir = Join-Path $env:CARGO_TARGET_DIR "$($target.Rust)\release"
+    if (Test-Path -LiteralPath $relDir) {
+        Remove-Item -Path (Join-Path $relDir 'libliquid_blur*') -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path (Join-Path $relDir 'deps\*liquid_blur*') -Force -ErrorAction SilentlyContinue
+    }
+    & $cargo +1.85.1 rustc --release --locked --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') --target $target.Rust -- -C "link-arg=--target=$($target.Clang)" -C 'link-arg=-Wl,-z,max-page-size=16384' -C 'link-arg=-Wl,--exclude-libs,ALL' -C 'link-arg=-Wl,-z,relro,-z,now,-z,noexecstack' -C "link-arg=$object"
     if ($LASTEXITCODE -ne 0) { throw "Rust build failed for $($target.Abi)" }
 
     $library = Join-Path $env:CARGO_TARGET_DIR "$($target.Rust)\release\libliquid_blur.so"
     $symbols = & $readelf --dyn-syms --wide $library
     if ($LASTEXITCODE -ne 0) { throw 'Native symbol inspection failed' }
 
-    foreach ($name in @('probeNative', 'blurNative', 'trimNative')) {
+    foreach ($name in @('probeNative', 'blurNative', 'blurBackdropNative', 'blurAlphaNative', 'blurAndDimNative', 'sharpenNative', 'photoFxNative', 'trimNative')) {
         if (($symbols -join "`n") -notmatch "Java_local_launcherfix_RustBlur_$name") { throw "JNI export missing: $name" }
     }
-    foreach ($name in @('recolourNative')) {
+    foreach ($name in @('recolourNative', 'transformBitmapNative')) {
         if (($symbols -join "`n") -notmatch "Java_local_launcherfix_RustPixels_$name") { throw "JNI export missing: $name" }
     }
     if (($symbols -join "`n") -match 'Java_local_launcherfix_RustPixels_lensNative') { throw 'Retired JNI export still present: lensNative' }

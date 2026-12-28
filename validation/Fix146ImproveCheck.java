@@ -176,7 +176,12 @@ public final class Fix146ImproveCheck {
 
         Field shField = FastPixelOps.class.getDeclaredField("sharpenRow0");
         shField.setAccessible(true);
-        check(((int[]) shField.get(null)).length >= 19, "sharpen reuses static row buffer");
+        if (RustBlur.ready()) {
+            check(((int[]) shField.get(null)).length == 0, "native NEON sharpen allocates zero Java row buffers");
+            shField.set(null, new int[19]);
+        } else {
+            check(((int[]) shField.get(null)).length >= 19, "Java sharpen reuses static row buffer");
+        }
         FastPixelOps.trimMemory(20);
         check(((int[]) shField.get(null)).length == 0, "FastPixelOps.trimMemory(20) releases sharpen row buffers");
 
@@ -205,16 +210,6 @@ public final class Fix146ImproveCheck {
         LiveLyrics.recordUnisonStatus(200, 53_000L);
         check(!LiveLyrics.isHostBlocked("unison.betterlyrics.org", 53_000L), "HTTP 200 immediately clears Unison cooldown");
         LiveLyrics.resetCooldownsForTest();
-
-        // 7. JapaneseRomaji graceful unknown-Kanji lyric line preservation vs strict LyricMatch alias
-        // U+9F98 ('龘') is a rare CJK character absent from IPADIC readings.
-        Lyrics rareLine = Lyrics.parse("[00:01.00]今日は龘を見た");
-        Lyrics convertedRare = JapaneseRomaji.convert(rareLine);
-        String romajiLine = convertedRare.romajiAt(0);
-        check(romajiLine.contains("kyou") && romajiLine.contains("wa") && romajiLine.contains("mita"),
-            "JapaneseRomaji.convert preserves known Japanese readings around rare unknown Kanji: got '" + romajiLine + "'");
-        String strictAlias = JapaneseRomaji.alias(JapaneseRomaji.obtainTokenizer(), "今日は龘を見た");
-        check(strictAlias.isEmpty(), "JapaneseRomaji.alias stays strict (empty) on unknown Kanji for LyricMatch safety");
 
         System.out.println("FIX146_IMPROVE_CHECK_OK cases=" + checks);
     }

@@ -17,14 +17,12 @@ final class LauncherBackupPolicy {
     static final String[] ALLOWED_STORES = {
         "launcher_settings",
         "launcher_font",
-        "crystal_ui_sound",
         "wallpaper_icon_theme",
         "wallpaper_collections",
         "wallpaper_rotation",
         "live_wallpaper",
         "liquid_music_stage",
-        "liquid_lyric_choices",
-        "liquid_lyric_offsets"
+        "liquid_lyric_choices"
     };
 
     private static final String[] FORBIDDEN_KEY_FRAGMENTS = {

@@ -368,7 +368,7 @@ public final class ControlPanelHelper {
             bg.animate().cancel();
             bg.animate()
                 .alpha(0f)
-                .setDuration(205L)
+                .setDuration(255L)
                 .setInterpolator(PopupOptimizer.EXIT_EASE)
                 .start();
         }
@@ -376,7 +376,7 @@ public final class ControlPanelHelper {
             sc.animate().cancel();
             sc.animate()
                 .alpha(0f)
-                .setDuration(205L)
+                .setDuration(255L)
                 .setInterpolator(PopupOptimizer.EXIT_EASE)
                 .start();
         }
@@ -386,7 +386,7 @@ public final class ControlPanelHelper {
             .scaleX(0.968f)
             .scaleY(0.968f)
             .translationY(-8f * center.dp)
-            .setDuration(210L)
+            .setDuration(265L)
             .setInterpolator(PopupOptimizer.EXIT_EASE)
             .withLayer()
             .withEndAction(new Runnable() {
@@ -407,7 +407,7 @@ public final class ControlPanelHelper {
                         onCloseDialog(center, dialog);
                     }
                 }
-            }, 265L);
+            }, 330L);
         }
     }
 
@@ -470,7 +470,7 @@ public final class ControlPanelHelper {
                 if (!center.open || !panel.isAttachedToWindow()) return;
                 backdropOrScreen.animate()
                     .alpha(1f)
-                    .setDuration(255L)
+                    .setDuration(320L)
                     .setInterpolator(PopupOptimizer.ENTRANCE_EASE)
                     .start();
                 panel.animate()
@@ -478,7 +478,7 @@ public final class ControlPanelHelper {
                     .translationY(0f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(285L)
+                    .setDuration(360L)
                     .setInterpolator(PopupOptimizer.ENTRANCE_EASE)
                     .withLayer()
                     .start();
@@ -490,7 +490,7 @@ public final class ControlPanelHelper {
         if (center == null || center.activity == null) return;
         boolean withShot = center.backdrop != null && center.backdrop.getVisibility() == View.VISIBLE;
         if (!withShot && center.screen != null) {
-            center.screen.setBackgroundColor(0x440A0F16);
+            center.screen.setBackgroundColor(0x280A0F16);
         }
         if (center.panel != null) WallpaperTheme.applyCurrent(center);
         revealed.put(center,Boolean.TRUE);
@@ -512,7 +512,7 @@ public final class ControlPanelHelper {
             image.setImageBitmap(shot);
             image.setVisibility(View.VISIBLE);
             image.setAlpha(0f);
-            image.animate().alpha(1f).setDuration(150L).withEndAction(() -> {
+            image.animate().alpha(1f).setDuration(220L).setInterpolator(PopupOptimizer.ENTRANCE_EASE).withEndAction(() -> {
                 if (center.open && center.backdrop == image && center.shot == shot && center.screen != null)
                     center.screen.setBackground(null);
             }).start();
@@ -953,10 +953,10 @@ public final class ControlPanelHelper {
         return sld;
     }
 
-    private static final android.view.animation.DecelerateInterpolator DOCK_FOCUS_EASE =
-        new android.view.animation.DecelerateInterpolator(1.5f);
-    private static final android.view.animation.DecelerateInterpolator DOCK_BLUR_EASE =
-        new android.view.animation.DecelerateInterpolator(1.6f);
+    private static final android.view.animation.Interpolator DOCK_FOCUS_EASE =
+        new android.view.animation.PathInterpolator(0.18f, 0.88f, 0.24f, 1.0f);
+    private static final android.view.animation.Interpolator DOCK_BLUR_EASE =
+        new android.view.animation.PathInterpolator(0.25f, 0.84f, 0.30f, 1.0f);
 
     static void attachDockFocusMotion(final View v, final float dp, final float focusScale) {
         if (v == null) return;
@@ -982,7 +982,7 @@ public final class ControlPanelHelper {
                     .scaleY(targetScale)
                     .translationY(targetTy)
                     .translationZ(targetTz)
-                    .setDuration(hasFocus ? 185L : 130L)
+                    .setDuration(hasFocus ? 235L : 175L)
                     .setInterpolator(hasFocus ? DOCK_FOCUS_EASE : DOCK_BLUR_EASE)
                     .start();
             }
@@ -1129,7 +1129,7 @@ public final class ControlPanelHelper {
         div.setBackgroundColor(0x35FFFFFF);
         dock.addView(div, divLp);
 
-        // 3. ACTION BUTTONS: Media, Search, Audio Output, Picture Mode, Clean RAM, Change Wallpaper
+        // 3. ACTION BUTTONS: Media, Search, Picture Mode, Clean RAM, Change Wallpaper
         View btnMedia = MiniPlayer.create(act, frameLayout, dp, fontMed, vi);
         dock.addView(btnMedia);
 
@@ -1141,22 +1141,6 @@ public final class ControlPanelHelper {
             }
         });
         dock.addView(btnSearch);
-
-        ImageView btnAudio = makeDockButton(act, dp, new ControlCenter.Glyph(ControlCenter.Glyph.SOUND, dp, 12), TAG_DOCK_AUDIO, vi ? "Đầu ra âm thanh" : "Audio output");
-        btnAudio.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                AudioOutput.show(act, v, dp, vi);
-            }
-        });
-        btnAudio.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                v.performClick();
-                return true;
-            }
-        });
-        dock.addView(btnAudio);
 
         ImageView btnPicture = makeDockButton(act, dp, new ControlCenter.Glyph(ControlCenter.Glyph.PICTURE, dp, 12), TAG_DOCK_PICTURE, vi ? "Chế độ hình ảnh" : "Picture Mode");
         btnPicture.setOnClickListener(new View.OnClickListener() {
@@ -1193,10 +1177,10 @@ public final class ControlPanelHelper {
             @Override
             public void onClick(final View v) {
                 try {
-                    v.animate().scaleX(0.85f).scaleY(0.85f).setDuration(80L).withLayer().withEndAction(new Runnable() {
+                    v.animate().scaleX(0.85f).scaleY(0.85f).setDuration(105L).withLayer().withEndAction(new Runnable() {
                         @Override
                         public void run() {
-                            v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(100L).withLayer().start();
+                            v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(135L).withLayer().start();
                         }
                     }).start();
                 } catch (Throwable ignored) {}
@@ -1216,7 +1200,6 @@ public final class ControlPanelHelper {
         btnClock.setId(View.generateViewId());
         btnMedia.setId(View.generateViewId());
         btnSearch.setId(View.generateViewId());
-        btnAudio.setId(View.generateViewId());
         btnPicture.setId(View.generateViewId());
         btnCleanRam.setId(View.generateViewId());
         btnWallpaper.setId(View.generateViewId());
@@ -1225,10 +1208,8 @@ public final class ControlPanelHelper {
         btnMedia.setNextFocusLeftId(btnClock.getId());
         btnMedia.setNextFocusRightId(btnSearch.getId());
         btnSearch.setNextFocusLeftId(btnMedia.getId());
-        btnSearch.setNextFocusRightId(btnAudio.getId());
-        btnAudio.setNextFocusLeftId(btnSearch.getId());
-        btnAudio.setNextFocusRightId(btnPicture.getId());
-        btnPicture.setNextFocusLeftId(btnAudio.getId());
+        btnSearch.setNextFocusRightId(btnPicture.getId());
+        btnPicture.setNextFocusLeftId(btnSearch.getId());
         btnPicture.setNextFocusRightId(btnCleanRam.getId());
         btnCleanRam.setNextFocusLeftId(btnPicture.getId());
         btnCleanRam.setNextFocusRightId(btnWallpaper.getId());
@@ -1240,7 +1221,6 @@ public final class ControlPanelHelper {
             btnClock.setNextFocusDownId(gridId);
             btnMedia.setNextFocusDownId(gridId);
             btnSearch.setNextFocusDownId(gridId);
-            btnAudio.setNextFocusDownId(gridId);
             btnPicture.setNextFocusDownId(gridId);
             btnCleanRam.setNextFocusDownId(gridId);
             btnWallpaper.setNextFocusDownId(gridId);
@@ -1269,7 +1249,7 @@ public final class ControlPanelHelper {
         }
 
         final View[] dockButtons = new View[]{
-            btnClock, btnMedia, btnSearch, btnAudio, btnPicture, btnCleanRam, btnWallpaper
+            btnClock, btnMedia, btnSearch, btnPicture, btnCleanRam, btnWallpaper
         };
         for (int i = 0; i < dockButtons.length; i++) {
             dockButtons[i].setOnKeyListener(makeDockNavListener(act, center, dockButtons, i));
@@ -1319,14 +1299,12 @@ public final class ControlPanelHelper {
             if (pill instanceof ViewGroup) {
                 ViewGroup vg = (ViewGroup) pill;
                 View target = null;
-                if (position >= 5) {
+                if (position >= 4) {
                     target = vg.findViewWithTag(TAG_DOCK_WALLPAPER);
-                } else if (position == 4) {
-                    target = vg.findViewWithTag(TAG_DOCK_CLEAN_RAM);
                 } else if (position == 3) {
-                    target = vg.findViewWithTag(TAG_DOCK_PICTURE);
+                    target = vg.findViewWithTag(TAG_DOCK_CLEAN_RAM);
                 } else if (position == 2) {
-                    target = vg.findViewWithTag(TAG_DOCK_AUDIO);
+                    target = vg.findViewWithTag(TAG_DOCK_PICTURE);
                 } else if (position == 1) {
                     target = vg.findViewWithTag(TAG_DOCK_SEARCH);
                 }
@@ -1878,7 +1856,7 @@ public final class ControlPanelHelper {
     public static void onWallpaperTransition(final WallpaperPlayer player, final Bitmap oldBitmap, final Bitmap newBitmap) {
         WallpaperIcons.onWallpaper(player,newBitmap);
         WallpaperTheme.onWallpaper(player,newBitmap);
-        if (player != null && player.transitioning) return;
+        if (player != null && (player.transitioning || WallpaperLoads.isRestoring(player))) return;
         if (player == null || player.root == null || player.image == null) return;
         if (oldBitmap == null || oldBitmap == newBitmap || oldBitmap.isRecycled()) return;
         if (newBitmap == null || newBitmap.isRecycled()) return;
@@ -1921,9 +1899,9 @@ public final class ControlPanelHelper {
 
             overlay.animate()
                 .alpha(0.0f)
-                .setDuration(200L)
+                .setDuration(270L)
                 .withLayer()
-                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .setInterpolator(PopupOptimizer.ENTRANCE_EASE)
                 .withEndAction(new Runnable() {
                     @Override
                     public void run() {
@@ -1955,7 +1933,7 @@ public final class ControlPanelHelper {
     private static final float ICON_FOCUS_SCALE = 1.03f;
     private static final float BANNER_FOCUS_SCALE = 1.03f;
     private static final android.view.animation.Interpolator APP_FOCUS_EASE =
-        new android.view.animation.DecelerateInterpolator(1.5f);
+        new android.view.animation.PathInterpolator(0.18f, 0.88f, 0.24f, 1.0f);
 
     public static void onAppTileFocusChange(
             AppAdapter.Holder holder,
@@ -2003,7 +1981,7 @@ public final class ControlPanelHelper {
             float targetCardScale = hasFocus ? TILE_FOCUS_SCALE : 1.0f;
             float targetCardY = hasFocus ? (TILE_FOCUS_LIFT_DP * density) : 0.0f;
             float targetCardZ = hasFocus ? (TILE_FOCUS_Z_DP * density) : 0.0f;
-            long cardDuration = hasFocus ? 270L : 180L;
+            long cardDuration = hasFocus ? 335L : 235L;
             android.view.animation.Interpolator cardInterp = APP_FOCUS_EASE;
 
             card.animate()
@@ -2020,7 +1998,7 @@ public final class ControlPanelHelper {
             if (holder.icon != null) {
                 if (holder.icon.getVisibility() == View.VISIBLE) {
                     float iconScale = hasFocus ? ICON_FOCUS_SCALE : 1.0f;
-                    long iconDuration = hasFocus ? 280L : 180L;
+                    long iconDuration = hasFocus ? 350L : 235L;
                     android.view.animation.Interpolator iconInterp = APP_FOCUS_EASE;
                     holder.icon.animate()
                         .scaleX(iconScale)
@@ -2040,7 +2018,7 @@ public final class ControlPanelHelper {
             if (holder.banner != null) {
                 if (holder.banner.getVisibility() == View.VISIBLE) {
                     float bannerScale = hasFocus ? BANNER_FOCUS_SCALE : 1.0f;
-                    long bannerDuration = hasFocus ? 270L : 180L;
+                    long bannerDuration = hasFocus ? 335L : 235L;
                     holder.banner.animate()
                         .scaleX(bannerScale)
                         .scaleY(bannerScale)
@@ -2058,7 +2036,7 @@ public final class ControlPanelHelper {
                 holder.label.animate()
                     .translationY(hasFocus ? (-0.5f * density) : 0.0f)
                     .alpha(hasFocus ? 1.0f : 0.88f)
-                    .setDuration(hasFocus ? 220L : 160L)
+                    .setDuration(hasFocus ? 280L : 210L)
                     .setInterpolator(APP_FOCUS_EASE)
                     .start();
             }
@@ -2068,7 +2046,7 @@ public final class ControlPanelHelper {
                 holder.name.animate()
                     .alpha(hasFocus ? 1.0f : restNameAlpha)
                     .translationY(hasFocus ? (1.5f * density) : (-1.0f * density))
-                    .setDuration(hasFocus ? 220L : 160L)
+                    .setDuration(hasFocus ? 280L : 210L)
                     .setInterpolator(APP_FOCUS_EASE)
                     .start();
             }

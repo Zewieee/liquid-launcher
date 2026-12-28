@@ -68,6 +68,42 @@ final class LanCompanionProtocol {
         return false;
     }
 
+    /** Blocks DNS-rebinding domains by requiring Host to be a literal allowed LAN/loopback IPv4:port. */
+    static boolean isValidHostHeader(String hostHeader, int expectedPort) {
+        if (hostHeader == null) return false;
+        String trimmed = hostHeader.trim();
+        if (trimmed.isEmpty()) return false;
+        int colon = trimmed.indexOf(':');
+        String ipPart;
+        if (colon > 0) {
+            ipPart = trimmed.substring(0, colon);
+            try {
+                int port = Integer.parseInt(trimmed.substring(colon + 1));
+                if (expectedPort > 0 && port != expectedPort) return false;
+            } catch (NumberFormatException badPort) {
+                return false;
+            }
+        } else {
+            if (expectedPort > 0 && expectedPort != 80) return false;
+            ipPart = trimmed;
+        }
+        return isAllowedLanClient(ipPart);
+    }
+
+    /** Blocks cross-origin browser Simple-Request CSRF while allowing same-origin phone XHR & local CLI tests. */
+    static boolean isCrossOriginBrowserRequest(String originHeader, String secFetchSiteHeader, String hostHeader) {
+        if (secFetchSiteHeader != null && !secFetchSiteHeader.trim().isEmpty()) {
+            String site = secFetchSiteHeader.trim().toLowerCase(Locale.ROOT);
+            if (!"same-origin".equals(site) && !"none".equals(site)) return true;
+        }
+        if (originHeader != null && !originHeader.trim().isEmpty()) {
+            String origin = originHeader.trim().toLowerCase(Locale.ROOT);
+            String expected = "http://" + (hostHeader == null ? "" : hostHeader.trim().toLowerCase(Locale.ROOT));
+            if (!origin.equals(expected)) return true;
+        }
+        return false;
+    }
+
     private static boolean isValidIpv4(String ip) {
         String[] parts = ip.split("\\.", -1);
         if (parts.length != 4) return false;
@@ -229,6 +265,7 @@ final class LanCompanionProtocol {
         String errPrefix = vi ? "Lỗi: " : "Error: ";
 
         return "<!doctype html><html><head><meta charset='utf-8'>"
+            + "<meta name='referrer' content='no-referrer'>"
             + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
             + "<title>" + title + "</title>"
             + "<style>"
@@ -263,6 +300,7 @@ final class LanCompanionProtocol {
             + "function up(kind,el){var f=el.files&&el.files[0];if(!f)return;var st=document.getElementById('st'),bar=document.getElementById('bar'),fill=document.getElementById('fill');"
             + "bar.style.display='block';fill.style.width='0%';st.textContent='" + sending + "0%';"
             + "var x=new XMLHttpRequest();x.open('POST','/" + token + "/upload?kind='+encodeURIComponent(kind)+'&name='+encodeURIComponent(f.name));"
+            + "x.setRequestHeader('X-Liquid-Companion','1');"
             + "x.upload.onprogress=function(e){if(e.lengthComputable){var p=Math.round(e.loaded*100/e.total);fill.style.width=p+'%';st.textContent='" + sending + "'+p+'%';}};"
             + "x.onload=function(){el.value='';if(x.status>=200&&x.status<300){fill.style.width='100%';st.textContent='" + doneOk + "'+x.responseText;}else{st.textContent='" + errPrefix + "'+x.responseText;}};"
             + "x.onerror=function(){el.value='';st.textContent='" + errPrefix + "Network';};x.send(f);}"

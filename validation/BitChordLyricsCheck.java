@@ -10,7 +10,7 @@ import java.io.DataOutputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Public BitChord sample -> snapshot/bridge packet -> existing lyric lookup. No playback commands. */
+/** Public BitChord sample -> direct snapshot -> existing lyric lookup. No playback commands. */
 public final class BitChordLyricsCheck {
     private static final String PKG = "com.music.bitchord.tv";
     private static final String ID = "kAdNwmQvIbY", OTHER = "UEBliYVwP4U";
@@ -32,22 +32,6 @@ public final class BitChordLyricsCheck {
         PlaybackState state = new PlaybackState.Builder().setState(2, 95088, 0, 10000).setActions(7340029).build();
         return MochyMediaBrowser.snapshot(track(id, uri), state, SESSION, revision, 96, pkg, "BitChord TV");
     }
-    private static JSONObject packet(String pkg, String video) throws Exception {
-        return new JSONObject().put("version", 2).put("source", pkg).put("sessionId", SESSION)
-            .put("sources", new JSONArray().put(new JSONObject().put("id", SESSION).put("package", pkg)
-                .put("label", "BitChord TV").put("state", 2)))
-            .put("title", "MORE&MORE").put("artist", "Artist").put("album", "")
-            .put("revision", SESSION + SESSION).put("spotifyId", "").put("youtubeId", video)
-            .put("playback", new JSONObject().put("duration", 232141).put("position", 95088)
-                .put("updated", 10000).put("speed", 0).put("state", 2).put("actions", 7340029));
-    }
-    private static SpotifyMetadata.Response parse(JSONObject info) throws Exception {
-        byte[] json = info.toString().getBytes("UTF-8");
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        DataOutputStream out = new DataOutputStream(bytes);
-        out.writeInt(0x4c4d4231); out.writeInt(json.length); out.write(json); out.writeInt(0);
-        return SpotifyMetadata.parse(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())), "");
-    }
     public static void main(String[] args) throws Exception {
         Looper.prepareMainLooper();
         SpotifyMetadata.Response direct = snapshot(PKG, ID, "", "");
@@ -66,13 +50,6 @@ public final class BitChordLyricsCheck {
         check(!snapshot(PKG, "", "https://youtu.be/" + OTHER, uriFirst.revision).unchanged,
             "URI-only video change invalidates snapshot revision");
         check(snapshot(PKG, ID, "", direct.revision).unchanged, "same video retains snapshot revision");
-        check(parse(packet(PKG, ID)).youtubeId.equals(ID), "BitChord video crosses bridge packet parser");
-        JSONObject old = packet(PKG, ""); old.remove("youtubeId");
-        check(parse(old).youtubeId.isEmpty(), "old bridge without video ID remains compatible");
-        try { parse(packet(PKG, "../bad")); throw new AssertionError("malformed video accepted"); }
-        catch (java.io.IOException expected) { checks++; }
-        try { parse(packet("org.videolan.vlc", ID)); throw new AssertionError("cross-source video accepted"); }
-        catch (java.io.IOException expected) { checks++; }
         LiveLyrics live = new LiveLyrics((data, status) -> {});
         try {
             live.setTrack(direct.title, direct.artist, "", "", direct.youtubeId, direct.playback.duration);

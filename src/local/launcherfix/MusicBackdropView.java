@@ -51,6 +51,7 @@ final class MusicBackdropView extends View {
     static final float RIGHT_VEIL_START_FRAC = 0.50f;
     static final boolean ATMO_ZERO_DARKENING = true;
     static final float LIGHT_BG_LUMA_THRESHOLD = 168f;
+    static final long IDLE_CACHE_EVICT_MS = 12_000L;
     private static final int DISSOLVE_STOPS = 21;
 
     interface LumaListener {
@@ -123,7 +124,9 @@ final class MusicBackdropView extends View {
 
     private static final int[] DISSOLVE_COLORS = new int[DISSOLVE_STOPS];
     private static final float[] DISSOLVE_POSITIONS = new float[DISSOLVE_STOPS];
-    private static final Interpolator SILKY_CROSSFADE = new PathInterpolator(0.33f, 0f, 0.20f, 1f);
+    private static final class InterpHolder {
+        static final Interpolator SILKY_CROSSFADE = new PathInterpolator(0.33f, 0f, 0.20f, 1f);
+    }
 
     static {
         for (int i = 0; i < DISSOLVE_STOPS; i++) {
@@ -143,10 +146,14 @@ final class MusicBackdropView extends View {
     private static Handler mainHandler() {
         Handler h = sMain;
         if (h == null) {
-            Looper l = Looper.getMainLooper();
-            if (l != null) {
-                h = new Handler(l);
-                sMain = h;
+            try {
+                Looper l = Looper.getMainLooper();
+                if (l != null) {
+                    h = new Handler(l);
+                    sMain = h;
+                }
+            } catch (Throwable ignored) {
+                return null;
             }
         }
         return h;
@@ -182,6 +189,31 @@ final class MusicBackdropView extends View {
     private static WallpaperTheme.Tone sCachedTone;
     private static float sCachedLeftLuma;
     private static float sCachedRightLuma;
+    private static final Runnable IDLE_EVICT_TASK = MusicBackdropView::evictIfNoActiveView;
+
+    static void cancelIdleCacheEviction() {
+        Handler mh = mainHandler();
+        if (mh != null) {
+            try { mh.removeCallbacks(IDLE_EVICT_TASK); } catch (Throwable ignored) {}
+        }
+    }
+
+    static void scheduleIdleCacheEviction() {
+        Handler mh = mainHandler();
+        if (mh != null) {
+            try {
+                mh.removeCallbacks(IDLE_EVICT_TASK);
+                mh.postDelayed(IDLE_EVICT_TASK, IDLE_CACHE_EVICT_MS);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    static void evictIfNoActiveView() {
+        MusicBackdropView active = sActiveView.get();
+        if (active != null && !active.released) return;
+        trimMemory(20);
+        MemoryTrimmer.flushGpuCaches(MemoryTrimmer.SAFE_ACTIVE_GPU_TRIM_LEVEL);
+    }
 
     static boolean hasCachedBackdrop(String revision) {
         return revision != null && !revision.isEmpty()
@@ -243,6 +275,7 @@ final class MusicBackdropView extends View {
         if (level >= 20 || level == 10 || level == 15) {
             sWorkerPx = null;
             sWorkerTmp = null;
+            RustBlur.trim();
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 evictCacheMain();
             } else {
@@ -315,6 +348,7 @@ final class MusicBackdropView extends View {
         super(context);
         this.dp = dp;
         this.tone = initialTone;
+        cancelIdleCacheEviction();
         sActiveView = new WeakReference<>(this);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
@@ -528,7 +562,7 @@ final class MusicBackdropView extends View {
         crossfadeAlpha = 0f;
         ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
         anim.setDuration(durationMs);
-        anim.setInterpolator(SILKY_CROSSFADE);
+        anim.setInterpolator(InterpHolder.SILKY_CROSSFADE);
         anim.addUpdateListener(a -> {
             if (crossfadeAnimator == a) {
                 crossfadeAlpha = (Float) a.getAnimatedValue();
@@ -582,12 +616,14 @@ final class MusicBackdropView extends View {
         if (sActiveView.get() == this) {
             sActiveView = new WeakReference<>(null);
         }
+        scheduleIdleCacheEviction();
     }
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         released = false;
+        cancelIdleCacheEviction();
         sActiveView = new WeakReference<>(this);
         scheduleComposeIfReady();
     }
@@ -794,8 +830,7 @@ final class MusicBackdropView extends View {
             Paint dstInPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
             dstInPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
 
-            float[] domHsv = new float[]{215f, 0.16f, 0.48f};
-            Bitmap atmosphere = buildAtmosphereOffThread(sourceArt, domHsv, dstInPaint);
+            Bitmap atmosphere = buildAtmosphereOffThread(sourceArt, null, dstInPaint);
             if (atmosphere == null) {
                 result.recycle();
                 return null;
@@ -813,33 +848,46 @@ final class MusicBackdropView extends View {
                 return null;
             }
 
-            // 1. Wide 61.5% cover canvas with 21-stop C2 quintic smootherstep dissolve
+            // 1. Wide 61.5% cover canvas with 21-stop C2 quintic smootherstep dissolve:
+            //    Draw opaque sharp left [0..splitX) directly onto result (zero intermediate Bitmap),
+            //    and allocate only the narrow [splitX..artRight) dissolve strip (saves 62% temp RAM).
             int artRight = Math.max(1, Math.round(w * 0.615f));
-            Bitmap artLayer = Bitmap.createBitmap(artRight, h, Bitmap.Config.ARGB_8888);
+            int aw = sourceArt.getWidth(), ah = sourceArt.getHeight();
+            if (aw < 1 || ah < 1 || sourceArt.isRecycled()) {
+                result.recycle();
+                return null;
+            }
+            float scale = Math.max((float) artRight / aw, (float) h / ah);
+            float dx = (artRight - aw * scale) * 0.5f;
+            float dy = (h - ah * scale) * 0.38f;
+            Matrix artMatrix = new Matrix();
+            artMatrix.postScale(scale, scale);
+            artMatrix.postTranslate(dx, dy);
+
+            int splitX = computeDissolveSplitX(artRight);
+            if (splitX > 0) {
+                out.save();
+                out.clipRect(0, 0, splitX, h);
+                out.drawBitmap(sourceArt, artMatrix, bmpPaint);
+                out.restore();
+            }
+
+            int stripW = Math.max(1, artRight - splitX);
+            Bitmap dissolveStrip = Bitmap.createBitmap(stripW, h, Bitmap.Config.ARGB_8888);
             try {
-                Canvas artCanvas = new Canvas(artLayer);
-                int aw = sourceArt.getWidth(), ah = sourceArt.getHeight();
-                if (aw < 1 || ah < 1 || sourceArt.isRecycled()) {
-                    result.recycle();
-                    return null;
-                }
-                float scale = Math.max((float) artRight / aw, (float) h / ah);
-                float dx = (artRight - aw * scale) * 0.5f;
-                float dy = (h - ah * scale) * 0.38f;
-                Matrix artMatrix = new Matrix();
-                artMatrix.postScale(scale, scale);
-                artMatrix.postTranslate(dx, dy);
-                artCanvas.drawBitmap(sourceArt, artMatrix, bmpPaint);
+                Canvas stripCanvas = new Canvas(dissolveStrip);
+                stripCanvas.translate(-splitX, 0f);
+                stripCanvas.drawBitmap(sourceArt, artMatrix, bmpPaint);
 
                 float fadeStart = artRight * COVER_FADE_START_FRAC;
                 dstInPaint.setShader(new LinearGradient(fadeStart, 0f, artRight, 0f,
                     DISSOLVE_COLORS, DISSOLVE_POSITIONS, Shader.TileMode.CLAMP));
-                artCanvas.drawRect(fadeStart, 0f, artRight, h, dstInPaint);
+                stripCanvas.drawRect(splitX, 0f, artRight, h, dstInPaint);
                 dstInPaint.setShader(null);
 
-                out.drawBitmap(artLayer, 0f, 0f, bmpPaint);
+                out.drawBitmap(dissolveStrip, splitX, 0f, bmpPaint);
             } finally {
-                artLayer.recycle();
+                dissolveStrip.recycle();
             }
 
             // 2. Subtle top crystal whisper only (zero darkening veil or bottom dark scrim on the blur)
@@ -865,8 +913,7 @@ final class MusicBackdropView extends View {
             Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
             Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
 
-            float[] domHsv = new float[]{215f, 0.16f, 0.48f};
-            Bitmap atmosphere = buildFullAtmosphereOffThread(sourceArt, domHsv);
+            Bitmap atmosphere = buildFullAtmosphereOffThread(sourceArt, null);
             if (atmosphere == null) {
                 result.recycle();
                 return null;
@@ -897,6 +944,11 @@ final class MusicBackdropView extends View {
         }
     }
 
+    static int computeDissolveSplitX(int artRight) {
+        if (artRight <= 1) return 0;
+        return Math.max(0, Math.min(artRight - 1, (int) Math.floor(artRight * COVER_FADE_START_FRAC)));
+    }
+
     private static Bitmap buildFullAtmosphereOffThread(Bitmap art, float[] outDomHsv) {
         if (art == null || art.isRecycled()) return null;
         Bitmap small = null;
@@ -908,8 +960,12 @@ final class MusicBackdropView extends View {
             Canvas c = new Canvas(small);
             Paint p = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
             c.drawBitmap(art, new Rect(0, 0, aw, ah), new Rect(0, 0, ATMO_W, ATMO_H), p);
-            boxBlurAndToneMapWorker(small, FULL_ATMO_BLUR_RADIUS, FULL_ATMO_BLUR_PASSES, outDomHsv);
-            boxBlurOnlyWorker(small, FULL_ATMO_POST_RADIUS, FULL_ATMO_POST_PASSES);
+            // Zero-copy fused dual-stage ARM NEON SIMD blur in libliquid_blur.so (0 Java int[] arrays!)
+            if (outDomHsv != null || !RustBlur.tryBlurBackdrop(
+                    small, FULL_ATMO_BLUR_RADIUS, FULL_ATMO_BLUR_PASSES, FULL_ATMO_POST_RADIUS, FULL_ATMO_POST_PASSES)) {
+                boxBlurAndToneMapWorker(small, FULL_ATMO_BLUR_RADIUS, FULL_ATMO_BLUR_PASSES, outDomHsv);
+                boxBlurOnlyWorker(small, FULL_ATMO_POST_RADIUS, FULL_ATMO_POST_PASSES);
+            }
             returned = true;
             return small;
         } finally {
@@ -964,7 +1020,10 @@ final class MusicBackdropView extends View {
                 rightSample.recycle();
             }
 
-            boxBlurAndToneMapWorker(small, ATMO_BLUR_RADIUS, ATMO_BLUR_PASSES, outDomHsv);
+            // Zero-copy ARM NEON SIMD blur in libliquid_blur.so (0 Java int[] arrays!)
+            if (outDomHsv != null || !RustBlur.tryBlurBackdrop(small, ATMO_BLUR_RADIUS, ATMO_BLUR_PASSES, 0, 0)) {
+                boxBlurAndToneMapWorker(small, ATMO_BLUR_RADIUS, ATMO_BLUR_PASSES, outDomHsv);
+            }
             returned = true;
             return small;
         } finally {
@@ -994,8 +1053,37 @@ final class MusicBackdropView extends View {
             runSeparableBoxBlur(px, tmp, w, h, radius, passes);
         }
 
-        toneMapPixelsFast(px, outDomHsv);
+        if (outDomHsv != null) {
+            toneMapPixelsFast(px, outDomHsv);
+        }
         small.setPixels(px, 0, w, 0, 0, w, h);
+    }
+
+    static void javaReferenceBlurForTest(Bitmap bmp, int r1, int p1, int r2, int p2) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int[] px = new int[w * h];
+        int[] tmp = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        runSeparableBoxBlur(px, tmp, w, h, r1, p1);
+        if (r2 > 0 && p2 > 0) {
+            runSeparableBoxBlur(px, tmp, w, h, r2, p2);
+        }
+        bmp.setPixels(px, 0, w, 0, 0, w, h);
+    }
+
+    static void boxBlurAndToneMapWorkerJavaForBench(Bitmap bmp, int r1, int p1, int r2, int p2, float[] outHsv) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int[] px = new int[w * h];
+        int[] tmp = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        runSeparableBoxBlur(px, tmp, w, h, r1, p1);
+        toneMapPixelsFast(px, outHsv);
+        bmp.setPixels(px, 0, w, 0, 0, w, h);
+        if (r2 > 0 && p2 > 0) {
+            bmp.getPixels(px, 0, w, 0, 0, w, h);
+            runSeparableBoxBlur(px, tmp, w, h, r2, p2);
+            bmp.setPixels(px, 0, w, 0, 0, w, h);
+        }
     }
 
     private static void runSeparableBoxBlur(int[] px, int[] tmp, int w, int h, int radius, int passes) {

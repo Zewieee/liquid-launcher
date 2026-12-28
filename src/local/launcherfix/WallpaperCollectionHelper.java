@@ -169,6 +169,7 @@ public final class WallpaperCollectionHelper {
         }
         if (!defaults.isEmpty()) {
             Collections.sort(defaults, Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
+            defaults = deduplicateFiles(defaults);
             seenPaths.add(getCanonical(appWallpapers));
             String name = vi ? "Mặc định (Hình nền cá nhân)" : "Default (My Wallpapers)";
             list.add(new Collection("default", name, appWallpapers, defaults, true));
@@ -275,7 +276,7 @@ public final class WallpaperCollectionHelper {
         }
     }
 
-    private static List<File> getImagesInFolder(File folder) {
+    static List<File> getImagesInFolder(File folder) {
         File[] arr = folder.listFiles(IMAGE_FILTER);
         if (arr == null || arr.length == 0) {
             return Collections.emptyList();
@@ -288,7 +289,66 @@ public final class WallpaperCollectionHelper {
                 return a.getName().compareToIgnoreCase(b.getName());
             }
         });
-        return list;
+        return deduplicateFiles(list);
+    }
+
+    /**
+     * Removes duplicate wallpapers from a collection list by canonical path and exact byte content.
+     * Size-bucketed so unique-length files incur zero disk reads; byte comparison only runs on size collisions.
+     */
+    static List<File> deduplicateFiles(List<File> files) {
+        if (files == null || files.size() < 2) {
+            return files == null ? Collections.emptyList() : new ArrayList<>(files);
+        }
+        List<File> unique = new ArrayList<>(files.size());
+        Set<String> seenPaths = new HashSet<>(files.size() * 2);
+        java.util.HashMap<Long, List<File>> bySize = new java.util.HashMap<>(files.size() * 2);
+        java.util.HashMap<String, String> edgeHashes = null;
+        for (File file : files) {
+            if (file == null || !file.isFile()) continue;
+            String canon = getCanonical(file);
+            if (!seenPaths.add(canon)) continue;
+            long len = file.length();
+            List<File> bucket = bySize.get(len);
+            if (bucket == null) {
+                bucket = new ArrayList<>(1);
+                bucket.add(file);
+                bySize.put(len, bucket);
+                unique.add(file);
+                continue;
+            }
+            boolean duplicate = false;
+            if (edgeHashes == null) edgeHashes = new java.util.HashMap<>();
+            String candHash = computeEdgeHashCached(file, canon, edgeHashes);
+            for (File existing : bucket) {
+                String existingCanon = getCanonical(existing);
+                String existingHash = computeEdgeHashCached(existing, existingCanon, edgeHashes);
+                if (candHash != null && existingHash != null && !candHash.equals(existingHash)) {
+                    continue;
+                }
+                try {
+                    if (WallpaperIntegrity.sameContent(existing, file)) {
+                        duplicate = true;
+                        break;
+                    }
+                } catch (java.io.IOException ignored) {}
+            }
+            if (!duplicate) {
+                bucket.add(file);
+                unique.add(file);
+            }
+        }
+        return unique;
+    }
+
+    private static String computeEdgeHashCached(File file, String canon, java.util.Map<String, String> cache) {
+        if (cache.containsKey(canon)) return cache.get(canon);
+        String h = null;
+        try {
+            h = WallpaperIntegrity.hash(file);
+        } catch (java.io.IOException ignored) {}
+        cache.put(canon, h);
+        return h;
     }
 
     private static String getCanonical(File file) {
@@ -500,10 +560,14 @@ public final class WallpaperCollectionHelper {
             }else{publishChoice(owner,selected,true);current.choosePrepared(entry);}
         });
     }
+    private static final class ImportChoice {
+        final Choice choice; final boolean duplicate;
+        ImportChoice(Choice c, boolean d) { choice = c; duplicate = d; }
+    }
     public static void importWallpaper(MainActivity activity,android.net.Uri uri){
         Context app=activity.getApplicationContext();
-        prepare(activity,()->{File file=WallpaperMedia.copy(app,uri);if(file==null)throw new IllegalArgumentException("Unreadable wallpaper");invalidateCache();return choice(app,file);},
-            (owner,selected)->{publishChoice(owner,selected);Toast.makeText(owner,"Wallpaper applied",Toast.LENGTH_SHORT).show();});
+        prepare(activity,()->{WallpaperMedia.ImportResult res=WallpaperMedia.copyWithResult(app,uri);if(res==null||res.file==null)throw new IllegalArgumentException("Unreadable wallpaper");invalidateCache();return new ImportChoice(choice(app,res.file),res.duplicate);},
+            (owner,imported)->{publishChoice(owner,imported.choice);boolean vi="vi".equals(Locale.getDefault().getLanguage());String msg=imported.duplicate?(vi?"Ảnh đã có trong bộ sưu tập":"Already in wallpaper collection"):(vi?"Đã áp dụng hình nền":"Wallpaper applied");Toast.makeText(owner,msg,Toast.LENGTH_SHORT).show();});
     }
     public static void showPopup(Activity activity){
         if(activity==null||activity.isFinishing()||activity.isDestroyed())return;
@@ -674,7 +738,7 @@ public final class WallpaperCollectionHelper {
             }
         }
         Collections.sort(result, Comparator.comparing(File::getAbsolutePath));
-        return result;
+        return new ArrayList<>(deduplicateFiles(result));
     }
 
     /**
@@ -700,6 +764,104 @@ public final class WallpaperCollectionHelper {
             name = name.substring("personal-".length());
         }
         return name;
+    }
+
+    /**
+     * Determines whether a WallpaperPopup.Entry is owned by the launcher (files/wallpapers/* or legacy live-wallpaper.mp4)
+     * and therefore safe to delete via long-press without touching original user photos in public folders.
+     */
+    public static boolean canDeleteEntry(Context context, WallpaperPopup.Entry entry) {
+        if (context == null || entry == null || entry.kind != 3 || entry.file == null || !entry.file.isFile()) {
+            return false;
+        }
+        File ext = context.getExternalFilesDir(null);
+        File appWalls = ext == null ? null : new File(ext, "wallpapers");
+        File legacy = WallpaperMedia.legacy(context);
+        return WallpaperMedia.isOwnedWallpaperPath(
+            getCanonical(entry.file),
+            appWalls == null ? null : getCanonical(appWalls),
+            legacy == null ? null : getCanonical(legacy));
+    }
+
+    /**
+     * Deletes a launcher-owned wallpaper (personal-*, wp-*, or legacy live-wallpaper.mp4), clears any
+     * byte-identical owned duplicate siblings, invalidates the scan cache, forgets integrity metadata,
+     * and resets wallpaper_choice / live video state if the deleted file was active.
+     * Returns: 0 = refused/failed, 1 = deleted (not active), 2 = deleted (was active).
+     */
+    public static int deleteEntry(Activity activity, WallpaperPopup.Entry entry) {
+        if (activity == null || !canDeleteEntry(activity, entry)) return 0;
+        File file = entry.file;
+        String fileCanon = getCanonical(file);
+        SharedPreferences choices = activity.getSharedPreferences(PREFS_SETTINGS, 0);
+        String inUse = choices.getString("wallpaper_choice", null);
+        boolean wasInUse = matchesChoicePath(file, fileCanon, inUse);
+        File liveSelected = LiveWallpaperPicker.selectedFile(activity);
+        String liveCanon = liveSelected == null ? null : getCanonical(liveSelected);
+        boolean wasActiveVideo = liveCanon != null && fileCanon.equals(liveCanon);
+        if (wasActiveVideo) wasInUse = true;
+
+        SharedPreferences rotation = activity.getSharedPreferences(PREFS_ROTATION, 0);
+        String rotImage = rotation.getString("image", null);
+        boolean rotMatched = file.getName().equals(rotImage);
+
+        // Remove any byte-identical owned duplicate siblings inside files/wallpapers first
+        // so deleting a deduplicated wallpaper never resurrects an older duplicate copy.
+        File ext = activity.getExternalFilesDir(null);
+        File appWalls = ext == null ? null : new File(ext, "wallpapers");
+        if (appWalls != null && appWalls.isDirectory()
+                && WallpaperMedia.isOwnedWallpaperPath(fileCanon, getCanonical(appWalls), null)) {
+            int guard = 0;
+            while (guard++ < 32) {
+                File dup = null;
+                try { dup = WallpaperMedia.findDuplicateInFolder(appWalls, file); }
+                catch (java.io.IOException ignored) {}
+                if (dup == null) break;
+                String dupCanon = getCanonical(dup);
+                if (matchesChoicePath(dup, dupCanon, inUse)) wasInUse = true;
+                if (liveCanon != null && dupCanon.equals(liveCanon)) {
+                    wasActiveVideo = true;
+                    wasInUse = true;
+                }
+                if (dup.getName().equals(rotImage)) rotMatched = true;
+                if (wasActiveVideo) LiveWallpaperPicker.selectImage(activity);
+                if (!dup.delete()) break;
+                WallpaperIntegrity.forget(activity, dup);
+            }
+        }
+
+        if (wasActiveVideo) {
+            LiveWallpaperPicker.selectImage(activity);
+        }
+        if (!file.delete()) {
+            return 0;
+        }
+        WallpaperIntegrity.forget(activity, file);
+        invalidateCache();
+
+        if (rotMatched || wasInUse) {
+            rotation.edit().remove("image").remove("collection").apply();
+        }
+        if (wasInUse) {
+            long rev = choices.getLong("settings_revision", 0L) + 1L;
+            choices.edit().remove("wallpaper_choice").putLong("settings_revision", rev).apply();
+            if (wasActiveVideo && activity instanceof MainActivity) {
+                LiveWallpaper.refresh((MainActivity) activity);
+            }
+            return 2;
+        }
+        return 1;
+    }
+
+    private static boolean matchesChoicePath(File file, String fileCanon, String inUse) {
+        if (file == null || inUse == null || inUse.isEmpty() || "none".equals(inUse) || "auto".equals(inUse)) {
+            return false;
+        }
+        if (file.getAbsolutePath().equals(inUse) || file.getName().equals(inUse)) {
+            return true;
+        }
+        File inUseFile = new File(inUse);
+        return inUseFile.isAbsolute() && fileCanon.equals(getCanonical(inUseFile));
     }
 
     /**

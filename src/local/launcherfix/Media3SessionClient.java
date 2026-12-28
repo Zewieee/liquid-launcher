@@ -74,6 +74,7 @@ final class Media3SessionClient {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Callback callback;
     private final ControllerStub controllerStub = new ControllerStub();
+    private final int expectedServiceUid;
 
     private ServiceConnection connection;
     private IBinder sessionBinder;
@@ -82,11 +83,27 @@ final class Media3SessionClient {
     private boolean connected;
     private boolean closed;
 
+    static int resolveServiceUid(android.content.pm.PackageManager pm, String packageName) {
+        if (pm == null || packageName == null || packageName.isEmpty()) return -1;
+        try {
+            int uid = pm.getPackageUid(packageName, 0);
+            if (uid > 0) return uid;
+        } catch (Exception ignored) {}
+        try {
+            android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+            if (ai != null && ai.uid > 0) return ai.uid;
+        } catch (Exception ignored) {}
+        return -1;
+    }
+
     Media3SessionClient(Context appContext, ComponentName component, String action, Callback callback) {
         this.context = appContext.getApplicationContext();
         this.component = component;
         this.action = (action == null || action.isEmpty()) ? SERVICE_ACTION : action;
         this.callback = callback;
+        this.expectedServiceUid = (this.context != null && component != null)
+            ? resolveServiceUid(this.context.getPackageManager(), component.getPackageName())
+            : -1;
     }
 
     static Bundle buildConnectionRequest(String packageName, int pid) {
@@ -242,10 +259,22 @@ final class Media3SessionClient {
                 if (reply != null) reply.writeString(CONTROLLER_DESCRIPTOR);
                 return true;
             }
+            if (expectedServiceUid > 0 && Binder.getCallingUid() != expectedServiceUid) {
+                return false;
+            }
+            if (data != null && data.dataSize() > 524_288) {
+                return false;
+            }
             if (code == TX_CONTROLLER_ON_CONNECTED) {
                 data.enforceInterface(CONTROLLER_DESCRIPTOR);
                 data.readInt(); // seq
-                final Bundle state = data.readInt() != 0 ? Bundle.CREATOR.createFromParcel(data) : null;
+                final Bundle state;
+                try {
+                    state = data.readInt() != 0 ? Bundle.CREATOR.createFromParcel(data) : null;
+                } catch (RuntimeException malformed) {
+                    main.post(() -> fail(DISCONNECT_REJECTED));
+                    return true;
+                }
                 if (state != null) {
                     state.setClassLoader(MediaSession.Token.class.getClassLoader());
                 }

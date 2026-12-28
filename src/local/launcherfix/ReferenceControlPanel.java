@@ -15,7 +15,7 @@ import com.gathin.tvhome.*;
 final class ReferenceControlPanel {
  static final int ICON_DP=20;
  static final float LABEL_SP=12f,SECONDARY_SP=11f;
- static final int ACCENT=0xfff2f1f6,TEXT=0xfffafbff,MUTED=0xffd3dbe5,TILE=0x30ffffff;
+ static final int ACCENT=0xfff2f1f6,TEXT=0xfffafbff,MUTED=0xffe8eef6,TILE=0x30ffffff;
  final ControlCenter c;final Activity a;final float d;final boolean vi;final Typeface medium,body;
  ReferenceControlPanel(ControlCenter center){c=center;a=c.activity;d=c.dp;vi=c.vi;medium=c.callFont("font_medium");body=c.callFont("font_body");}
  int px(float n){return Math.round(n*d);}String t(String vn,String en){return vi?vn:en;}
@@ -30,7 +30,7 @@ final class ReferenceControlPanel {
  static LinearLayout build(ControlCenter c){return new ReferenceControlPanel(c).build();}
  LinearLayout column(String tag){LinearLayout l=new LinearLayout(a);l.setOrientation(LinearLayout.VERTICAL);l.setTag(tag);return l;}
  GradientDrawable surface(int color){GradientDrawable bg=new GradientDrawable();bg.setColor(color);bg.setCornerRadius(px(12));return bg;}
- TextView text(String value,float sp,boolean strong){TextView v=new TextView(a);v.setText(value);v.setTextSize(sp);v.setTextColor(strong?TEXT:MUTED);v.setTypeface(strong?medium:body);v.setFontFeatureSettings("tnum");v.setSingleLine(true);v.setEllipsize(TextUtils.TruncateAt.END);v.setIncludeFontPadding(false);return v;}
+ TextView text(String value,float sp,boolean strong){TextView v=new TextView(a);v.setText(value);v.setTextSize(sp);v.setTextColor(strong?TEXT:MUTED);v.setTypeface(strong?medium:body);v.setFontFeatureSettings("tnum");v.setSingleLine(true);v.setEllipsize(TextUtils.TruncateAt.END);v.setIncludeFontPadding(false);ClearGlass.shadow(v,d);return v;}
  TextView caption(String value){TextView v=text(value,LABEL_SP,true);v.setLetterSpacing(0.02f);v.setTextColor(ACCENT);v.setTag("cc_theme_accent");return v;}
  void focus(View v,String tag,String spoken,Runnable action){v.setTag(tag);v.setId(View.generateViewId());v.setFocusable(true);v.setClickable(true);v.setContentDescription(spoken);if(action!=null)v.setOnClickListener(view->action.run());}
  void add(LinearLayout parent,View view,int height,int top){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,height<0?height:px(height));lp.topMargin=px(top);parent.addView(view,lp);}
@@ -57,13 +57,13 @@ final class ReferenceControlPanel {
   LinearLayout.LayoutParams infoLp=new LinearLayout.LayoutParams(-1,0,1);infoLp.topMargin=px(8);left.addView(system,infoLp);
   android.widget.FrameLayout wallpaper=new android.widget.FrameLayout(a);focus(wallpaper,"cc_reference_wallpaper",t("Hình nền đang dùng","Current wallpaper"),c::callOpenWallpaper);wallpaper.setClipToOutline(true);
   ImageView preview=new ImageView(a);WallpaperPreview.bind(preview,c);wallpaper.addView(preview,new android.widget.FrameLayout.LayoutParams(-1,-1));
-  View shade=new View(a);shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x08000000,0xb8000000}));wallpaper.addView(shade,new android.widget.FrameLayout.LayoutParams(-1,-1));
+  View shade=new View(a);shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x04000000,0x8c000000}));wallpaper.addView(shade,new android.widget.FrameLayout.LayoutParams(-1,-1));
   LinearLayout previewLabel=new LinearLayout(a);previewLabel.setGravity(Gravity.CENTER_VERTICAL);previewLabel.setPadding(px(12),px(8),px(12),px(8));ImageView previewIcon=new ImageView(a);previewIcon.setImageDrawable(new ControlCenter.Glyph(ControlCenter.Glyph.WALLPAPER,d,ICON_DP));previewLabel.addView(previewIcon,new LinearLayout.LayoutParams(px(ICON_DP),px(ICON_DP)));TextView previewTitle=text(t("Hình nền","Wallpaper"),LABEL_SP,true);previewTitle.setTextColor(0xffffffff);LinearLayout.LayoutParams titleLp=new LinearLayout.LayoutParams(0,-2,1);titleLp.setMarginStart(px(8));previewLabel.addView(previewTitle,titleLp);wallpaper.addView(previewLabel,new android.widget.FrameLayout.LayoutParams(-1,px(38),Gravity.BOTTOM));add(left,wallpaper,94,8);
 
   // Center: native clocks and central avatar (no redundant close/settings row).
   middle.setGravity(Gravity.CENTER_HORIZONTAL);middle.setPadding(px(10),px(10),px(10),px(10));
-  TextClock clock=new TextClock(a);clock.setTag("cc_reference_clock");clock.setFormat24Hour("HHmm");clock.setFormat12Hour("HHmm");clock.setTextSize(90);clock.setTextScaleX(.70f);clock.setLetterSpacing(-.045f);clock.setTextColor(ACCENT);clock.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD));clock.setGravity(Gravity.CENTER);clock.setSingleLine(true);clock.setIncludeFontPadding(false);clock.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);add(middle,clock,104,0);
-  TextClock date=new TextClock(a);date.setTag("cc_reference_date");String datePattern="EEEE '·' d MMM";date.setFormat24Hour(datePattern);date.setFormat12Hour(datePattern);date.setTextColor(TEXT);date.setTextSize(10);date.setAllCaps(true);date.setLetterSpacing(.08f);date.setTypeface(body);date.setGravity(Gravity.CENTER);date.setSingleLine(true);date.setIncludeFontPadding(false);add(middle,date,18,0);
+  TextClock clock=new TextClock(a);clock.setTag("cc_reference_clock");clock.setFormat24Hour("HHmm");clock.setFormat12Hour("HHmm");clock.setTextSize(90);clock.setTextScaleX(.70f);clock.setLetterSpacing(-.045f);clock.setTextColor(ACCENT);clock.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD));clock.setGravity(Gravity.CENTER);clock.setSingleLine(true);clock.setIncludeFontPadding(false);clock.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);ClearGlass.shadow(clock,d);add(middle,clock,104,0);
+  TextClock date=new TextClock(a);date.setTag("cc_reference_date");String datePattern="EEEE '·' d MMM";date.setFormat24Hour(datePattern);date.setFormat12Hour(datePattern);date.setTextColor(TEXT);date.setTextSize(10);date.setAllCaps(true);date.setLetterSpacing(.08f);date.setTypeface(body);date.setGravity(Gravity.CENTER);date.setSingleLine(true);date.setIncludeFontPadding(false);ClearGlass.shadow(date,d);add(middle,date,18,0);
   View springTop=new View(a);middle.addView(springTop,new LinearLayout.LayoutParams(1,0,1));
   ImageView avatar=new ImageView(a);avatar.setTag("cc_reference_avatar");avatar.setId(View.generateViewId());avatar.setFocusable(true);avatar.setClickable(true);avatar.setContentDescription(t("Đổi avatar","Change avatar"));avatar.setPadding(0,0,0,0);avatar.setClipToOutline(true);
   GradientDrawable avatarShape=new GradientDrawable();avatarShape.setColor(Color.TRANSPARENT);avatarShape.setCornerRadius(px(24));avatar.setBackground(avatarShape);
@@ -83,23 +83,22 @@ final class ReferenceControlPanel {
   c.backlightSlider=brightness;c.volumeSlider=volume;
   brightness.setOnLongClickListener(v->{c.callOpenPicture();return true;});volume.setOnLongClickListener(v->{c.callOpenTv(".device.sound.SoundActivity","android.settings.SOUND_SETTINGS");return true;});
   LinearLayout picture=quick(t("Hình ảnh","Picture"),ControlCenter.Glyph.PICTURE,pictureValue,"cc_reference_picture",()->ControlPanelHelper.cycleOrOpenPicture(c));c.pictureModule=picture;
-  TextView dockTile=button(t("Thanh Dock","Dock"),ControlCenter.Glyph.DOCK,ControlPanelHelper.TAG_DOCK_CARD,c::callOpenDock);
   for(View tile:new View[]{brightness,volume,picture}){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);if(tile!=brightness)lp.setMarginStart(px(5));row1.addView(tile,lp);}add(right,row1,88,0);
   LinearLayout utilities=column("cc_reference_utilities");utilities.setPadding(px(8),px(12),px(8),px(8));utilities.setBackground(surface(TILE));TextView heading=caption(t("Điều khiển nhanh","Quick controls"));heading.setTextSize(SECONDARY_SP);heading.setPadding(px(12),0,px(12),px(8));utilities.addView(heading,new LinearLayout.LayoutParams(-1,-2));
   TextView inputs=button(t("Nguồn vào","Inputs"),ControlCenter.Glyph.INPUT,"cc_reference_inputs",c::callOpenInputs),
    cleanRam=buttonDrawable(t("Dọn RAM","Free RAM"),new ControlPanelHelper.ExtraGlyph(ControlPanelHelper.ExtraGlyph.CLEAN_RAM,d,ICON_DP),"cc_reference_clean_ram",()->RamCleaner.clean(a,c,vi,null)),
    tv=button(t("Cài đặt TV","TV settings"),ControlCenter.Glyph.GEAR,ControlPanelHelper.TAG_TV_SETTINGS,c::callOpenSettings),
    home=button(t("Cài đặt Launcher","Launcher settings"),ControlCenter.Glyph.SLIDERS,ControlPanelHelper.TAG_HOME_SETTINGS,c::callOpenLauncherSettings);
-  for(TextView button:new TextView[]{dockTile,inputs,cleanRam,tv,home}){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,0,1);if(button!=dockTile)lp.topMargin=px(4);utilities.addView(button,lp);}LinearLayout.LayoutParams utilLp=new LinearLayout.LayoutParams(-1,0,1);utilLp.topMargin=px(8);right.addView(utilities,utilLp);
+  for(TextView button:new TextView[]{inputs,cleanRam,tv,home}){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,0,1);if(button!=inputs)lp.topMargin=px(6);utilities.addView(button,lp);}LinearLayout.LayoutParams utilLp=new LinearLayout.LayoutParams(-1,0,1);utilLp.topMargin=px(8);right.addView(utilities,utilLp);
   new AdjustmentMode(brightness,heading,vi,c::callNudgeBacklight,()->c.canSetBacklight,c::callOpenPicture);
   new AdjustmentMode(volume,heading,vi,c::callNudgeVolume,()->true,()->c.callOpenTv(".device.sound.SoundActivity","android.settings.SOUND_SETTINGS"));
   c.firstButton=network;c.topRow=row1;c.bottomRow=utilities;
   // Explicit D-pad graph across Left (network, device, wallpaper), Middle (avatar), and Right (row1 + utilities).
   link(network,network,avatar,network,system);link(system,system,avatar,network,wallpaper);link(wallpaper,wallpaper,avatar,system,wallpaper);
   link(avatar,system,brightness,avatar,avatar);
-  link(brightness,avatar,volume,brightness,dockTile);link(volume,brightness,picture,volume,dockTile);
-  link(picture,volume,picture,picture,dockTile);link(dockTile,avatar,dockTile,brightness,inputs);
-  link(inputs,avatar,inputs,dockTile,cleanRam);link(cleanRam,avatar,cleanRam,inputs,tv);link(tv,avatar,tv,cleanRam,home);link(home,avatar,home,tv,home);
+  link(brightness,avatar,volume,brightness,inputs);link(volume,brightness,picture,volume,inputs);
+  link(picture,volume,picture,picture,inputs);
+  link(inputs,avatar,inputs,brightness,cleanRam);link(cleanRam,avatar,cleanRam,inputs,tv);link(tv,avatar,tv,cleanRam,home);link(home,avatar,home,tv,home);
   WallpaperTheme.apply(root,WallpaperTheme.current(c),d);
   return root;
  }

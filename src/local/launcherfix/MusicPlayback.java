@@ -15,8 +15,12 @@ final class MusicPlayback {
     long positionAt(long now) {
         if (!known || position < 0) return -1;
         double value = position;
-        if (playing() && updated > 0 && now > updated) value += (now-updated)*(double)speed;
+        if (playing() && updated > 0 && now > updated) value += (now-updated)*(double)effectiveSpeed();
         return (long)Math.max(0, Math.min(duration > 0 ? duration : Long.MAX_VALUE, value));
+    }
+    /** Sessions sometimes report PLAYING with speed 0, NaN or a bogus value: treat those as 1x. */
+    float effectiveSpeed() {
+        return !Float.isNaN(speed) && !Float.isInfinite(speed) && speed > 0f && speed <= 16f ? speed : 1f;
     }
     static String time(long milliseconds) {
         if (milliseconds < 0) return "--:--";

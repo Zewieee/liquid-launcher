@@ -29,11 +29,10 @@ public final class Fix158HostTest {
         check(!classExists("local.launcherfix.MusicSleepTimer"),
             "MusicSleepTimer class must be removed");
 
-        // 2. Stage visual engine stays cleanly at 3 styles
-        check(MusicStageEngine.STYLE_COUNT == 3, "3 stage styles kept");
+        // 2. Stage visual engine cleanly exposes 2 styles (Glass / Vinyl; Drift removed in fix.183)
+        check(MusicStageEngine.STYLE_COUNT == 2, "2 stage styles kept");
         check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_GLASS) == MusicStageEngine.STYLE_VINYL, "GLASS -> VINYL");
-        check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_VINYL) == MusicStageEngine.STYLE_STARFIELD, "VINYL -> STARFIELD");
-        check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_STARFIELD) == MusicStageEngine.STYLE_GLASS, "STARFIELD -> GLASS");
+        check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_VINYL) == MusicStageEngine.STYLE_GLASS, "VINYL -> GLASS");
 
         System.out.println("FIX158_HOST_TEST_OK cases=" + checks);
     }

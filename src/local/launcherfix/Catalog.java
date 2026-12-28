@@ -25,9 +25,10 @@ public final class Catalog {
         String pkg=intent.getData().getSchemeSpecificPart();
         touch(pkg);
     }
-    public static synchronized void touch(String pkg){
+    public static void touch(String pkg){
         if(pkg==null||pkg.isEmpty())return;
         ImageCache.invalidate(pkg);
+        PublicMusicBroadcasts.invalidatePackageCache(pkg);
         if(EVENTS.size()>256){EVENTS.clear();RESET.incrementAndGet();}
         EVENTS.put(pkg,SERIAL.incrementAndGet());
     }
@@ -49,10 +50,19 @@ public final class Catalog {
         long reset=RESET.get();List<ResolveInfo> rows;
         if(old==null || old.reset!=reset || changed.size()>8){rows=pm.queryIntentActivities(intent,flags);}
         else {
-            rows=new ArrayList<>(old.rows);
-            if(!changed.isEmpty()){
-                rows.removeIf(row->row.activityInfo!=null&&changed.contains(row.activityInfo.packageName));
-                for(String pkg:changed){rows.addAll(pm.queryIntentActivities(new Intent(intent).setPackage(pkg),flags));}
+            if(changed.isEmpty())rows=new ArrayList<>(old.rows);
+            else {
+                // Re-query only changed packages but keep their place: appending them made the
+                // order differ from a full query (unranked apps jumped to the end after updates).
+                Map<String,List<ResolveInfo>> fresh=new HashMap<>();
+                for(String pkg:changed)fresh.put(pkg,pm.queryIntentActivities(new Intent(intent).setPackage(pkg),flags));
+                rows=new ArrayList<>(old.rows.size()+4);Set<String> placed=new HashSet<>();
+                for(ResolveInfo row:old.rows){
+                    String pkg=row.activityInfo==null?null:row.activityInfo.packageName;
+                    if(pkg==null||!changed.contains(pkg)){rows.add(row);continue;}
+                    if(placed.add(pkg))rows.addAll(fresh.get(pkg));
+                }
+                for(String pkg:changed)if(!placed.contains(pkg))rows.addAll(fresh.get(pkg));
             }
         }
         if(ENTRIES.size()>6)ENTRIES.clear();

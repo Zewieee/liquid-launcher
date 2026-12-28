@@ -42,42 +42,35 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Compile Overlay, Bridge, Validation Suites & Package DEX
+      - name: Compile Overlay, Validation Suites, Host Tests & Package DEX
         run: |
           set -euo pipefail
           ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
           D8="$ANDROID_HOME/build-tools/35.0.0/d8"
           LIBS_CP="$(printf '%s:' libs/*.jar | sed 's/:$//')"
 
-          mkdir -p build/stubs build/production build/dex bridge/classes bridge/dex validation/classes validation/dex
+          mkdir -p build/stubs build/production build/dex validation/classes validation/dex
 
           echo "1. Compiling host stubs..."
           find stubs stubs-extra -name '*.java' > build/stubs.list
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR" -d build/stubs @build/stubs.list
           jar cf build/stubs.jar -C build/stubs .
 
-          echo "2. Compiling 104 Java overlay modules + bundled bridge..."
+          echo "2. Compiling 102 Java overlay modules..."
           find src -name '*.java' > build/sources.list
-          echo "bridge/SpotifyMediaBridge.java" >> build/sources.list
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:build/stubs:$LIBS_CP" -d build/production @build/sources.list
           jar cf build/loader.jar -C build/production .
           "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --classpath build/stubs --output build/dex build/loader.jar libs/*.jar
 
-          echo "3. Compiling ADB MediaSession bridge..."
-          javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR" -d bridge/classes \
-            bridge/SpotifyMediaBridge.java src/local/launcherfix/MediaSources.java src/local/launcherfix/YouTubeTrack.java
-          jar cf bridge/bridge.jar -C bridge/classes .
-          "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --output bridge/dex bridge/bridge.jar
-
-          echo "4. Compiling 50 validation classes & running pure-JVM host tests..."
+          echo "3. Compiling 86 validation classes & running all 25 pure-JVM host tests..."
           find validation -name '*.java' > build/validation.list
-          javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:build/stubs.jar:build/loader.jar:bridge/bridge.jar:$LIBS_CP" -d validation/classes @build/validation.list
-          for t in Fix155HostTest Fix156HostTest Fix157HostTest Fix158HostTest; do
-            java -classpath "build/loader.jar:validation/classes" "local.launcherfix.$t"
+          javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:build/stubs.jar:build/loader.jar:$LIBS_CP" -d validation/classes @build/validation.list
+          for f in $(ls validation/*HostTest.java | sort); do
+            t="$(basename "$f" .java)"
+            java -classpath "build/loader.jar:build/stubs.jar:validation/classes:$ANDROID_JAR:$LIBS_CP" "local.launcherfix.$t"
           done
           jar cf validation/checks.jar -C validation/classes .
           "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --output validation/dex/checks-bundle.jar validation/checks.jar build/stubs.jar build/loader.jar libs/*.jar
-          python3 package-reading.py validation/dex/checks-bundle.jar
 
       - name: Check Rust JNI Engine (1.85.1)
         uses: dtolnay/rust-toolchain@master

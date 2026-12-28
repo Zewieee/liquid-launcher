@@ -78,21 +78,62 @@ final class SystemMediaSessions {
         }
     }
 
+    static boolean shouldWriteListenerSetting(boolean hasWriteSecureSettingsPerm, boolean isLowRamDevice) {
+        // Always register GuardRevival in enabled_notification_listeners when WRITE_SECURE_SETTINGS
+        // is granted — even on low-RAM Android TVs. NotificationManagerService will not spawn listener
+        // processes on low_ram firmware (0 extra RAM), while Media3 apps (e.g. BitChord 1.11+) check
+        // NotificationManagerCompat.getEnabledListenerPackages(context) via Settings.Secure to authorize
+        // external Media3 IMediaController connections in onConnect().
+        return hasWriteSecureSettingsPerm;
+    }
+
+    static boolean shouldRetryActiveSessionsAfterEnable(boolean justEnabled, boolean usedEnableRetry, boolean isLowRamDevice) {
+        return justEnabled && !usedEnableRetry && !isLowRamDevice;
+    }
+
+    static String normalizeComponent(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        int sep = s.indexOf('/');
+        if (sep <= 0 || sep + 1 >= s.length()) return s;
+        String pkg = s.substring(0, sep);
+        String cls = s.substring(sep + 1);
+        if (cls.charAt(0) == '.') {
+            return pkg + "/" + pkg + cls;
+        }
+        return pkg + "/" + cls;
+    }
+
+    static String mergeListenerSetting(String current, String flatComponent) {
+        if (flatComponent == null || flatComponent.trim().isEmpty()) return null;
+        String normalizedFlat = normalizeComponent(flatComponent);
+        if (current != null && containsComponent(current, normalizedFlat)) return null;
+        String trimmedCurrent = current == null ? "" : current.trim();
+        return trimmedCurrent.isEmpty() ? normalizedFlat : (trimmedCurrent + ":" + normalizedFlat);
+    }
+
     /**
-     * On non-low-RAM TVs where WRITE_SECURE_SETTINGS is granted, ensure GuardRevival is listed
-     * in enabled_notification_listeners (preserving all existing listeners). Never modifies
-     * settings on low-RAM firmware where NotificationManager blocks listeners.
+     * When WRITE_SECURE_SETTINGS is granted, ensure GuardRevival is listed in
+     * enabled_notification_listeners (preserving all existing listeners). Safe on both standard
+     * and low-RAM Android TVs, and clears stale Media3 rejection cooldowns when newly added.
      */
-    private boolean ensureListenerIfSupported() {
-        if (isLowRamDevice(context)) return false;
+    static boolean ensureListenerRegistered(Context context) {
+        if (context == null) return false;
         try {
-            if (context.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
-                    != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
-            String flat = listenerComponent.flattenToString();
-            String current = Settings.Secure.getString(context.getContentResolver(), "enabled_notification_listeners");
-            if (current != null && containsComponent(current, flat)) return false;
-            String next = (current == null || current.trim().isEmpty()) ? flat : (current + ":" + flat);
-            return Settings.Secure.putString(context.getContentResolver(), "enabled_notification_listeners", next);
+            Context app = context.getApplicationContext();
+            if (app == null) app = context;
+            boolean hasPerm = app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (!shouldWriteListenerSetting(hasPerm, isLowRamDevice(app))) return false;
+            String flat = app.getPackageName() + "/" + LISTENER_CLASS;
+            String current = Settings.Secure.getString(app.getContentResolver(), "enabled_notification_listeners");
+            String next = mergeListenerSetting(current, flat);
+            if (next == null) return false;
+            boolean wrote = Settings.Secure.putString(app.getContentResolver(), "enabled_notification_listeners", next);
+            if (wrote) {
+                GenericMediaBrowser.clearCooldowns();
+            }
+            return wrote;
         } catch (Throwable ignored) {
             return false;
         }
@@ -100,19 +141,13 @@ final class SystemMediaSessions {
 
     static boolean containsComponent(String list, String target) {
         if (list == null || list.isEmpty() || target == null || target.isEmpty()) return false;
-        String trimmedTarget = target.trim();
-        ComponentName targetCn = ComponentName.unflattenFromString(trimmedTarget);
-        String fullTarget = targetCn != null ? targetCn.flattenToString() : trimmedTarget;
-        String shortTarget = targetCn != null ? targetCn.flattenToShortString() : fullTarget;
+        String fullTarget = normalizeComponent(target);
+        if (fullTarget.isEmpty()) return false;
         String[] parts = list.split(":");
         for (String raw : parts) {
             String part = raw.trim();
             if (part.isEmpty()) continue;
-            if (fullTarget.equals(part) || shortTarget.equals(part)) return true;
-            if (targetCn != null) {
-                ComponentName partCn = ComponentName.unflattenFromString(part);
-                if (targetCn.equals(partCn)) return true;
-            }
+            if (fullTarget.equals(normalizeComponent(part))) return true;
         }
         return false;
     }
@@ -127,7 +162,7 @@ final class SystemMediaSessions {
         if (started) return;
         long now = SystemClock.elapsedRealtime();
         if (now < blockedUntil) return;
-        boolean justEnabled = false;
+        boolean justEnabled = ensureListenerRegistered(context);
         try {
             if (manager == null) {
                 manager = (MediaSessionManager) context.getSystemService(Context.MEDIA_SESSION_SERVICE);
@@ -136,7 +171,6 @@ final class SystemMediaSessions {
                 blockedUntil = now + UNAVAILABLE_BACKOFF_MS;
                 return;
             }
-            justEnabled = ensureListenerIfSupported();
             List<MediaController> active = manager.getActiveSessions(listenerComponent);
             started = true;
             blockedUntil = 0L;
@@ -159,7 +193,7 @@ final class SystemMediaSessions {
             }
         } catch (SecurityException denied) {
             stopInternal();
-            if (justEnabled && !usedEnableRetry) {
+            if (shouldRetryActiveSessionsAfterEnable(justEnabled, usedEnableRetry, isLowRamDevice(context))) {
                 usedEnableRetry = true;
                 blockedUntil = now + ENABLE_RETRY_MS;
                 main.removeCallbacks(retryStart);
@@ -199,6 +233,16 @@ final class SystemMediaSessions {
 
     boolean isAvailable() {
         return started;
+    }
+
+    /** True when the platform reports a live media session owned by {@code pkg}. */
+    boolean hasSessionFor(String pkg) {
+        if (!started || pkg == null || pkg.isEmpty()) return false;
+        List<Entry> entries = liveEntries;
+        for (int i = 0; i < entries.size(); i++) {
+            if (pkg.equals(entries.get(i).packageName)) return true;
+        }
+        return false;
     }
 
     boolean hasLiveEntries() {

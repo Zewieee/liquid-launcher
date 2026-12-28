@@ -1,7 +1,6 @@
 ﻿param(
     [string]$Tv,
     [switch]$HostOnly,
-    [switch]$Live,
     [switch]$LiveLyrics
 )
 $ErrorActionPreference = 'Stop'
@@ -16,14 +15,13 @@ if (-not $HostOnly) {
 
 $classes = Join-Path $PSScriptRoot 'classes'
 $dex = Join-Path $PSScriptRoot 'dex'
+if (Test-Path -LiteralPath $classes) { Remove-Item -LiteralPath $classes -Recurse -Force }
 New-Item -ItemType Directory -Force $classes, $dex | Out-Null
 
 $loader = Join-Path $release 'build\loader.jar'
 $stubsJar = Join-Path $release 'build\stubs.jar'
 $stubsDir = Join-Path $release 'build\stubs'
-$bridge = Join-Path $release 'bridge\bridge.jar'
 if (-not (Test-Path -LiteralPath $loader)) { throw 'Missing build\loader.jar — run build.ps1 -CompileOnly first.' }
-if (-not (Test-Path -LiteralPath $bridge)) { throw 'Missing bridge\bridge.jar — run bridge\build.ps1 first.' }
 if (-not (Test-Path -LiteralPath $stubsJar)) {
     if (-not (Test-Path -LiteralPath $stubsDir)) { throw 'Missing build\stubs — run build.ps1 -CompileOnly first.' }
     & $tc.Jar cf $stubsJar -C $stubsDir .
@@ -33,34 +31,18 @@ if (-not (Test-Path -LiteralPath $stubsJar)) {
 $readingLibraries = @(Get-ChildItem (Join-Path $release 'libs') -Filter '*.jar' | ForEach-Object FullName)
 $readingClasspath = $readingLibraries -join ';'
 
-$names = @(
-    'CheckRunner', 'MetadataCheck', 'MultiMediaCheck', 'DirectMediaCheck', 'GenericMediaCheck',
-    'BitChordLyricsCheck', 'Fix140LyricsCheck', 'Fix141Check', 'Fix142Check', 'Fix143VisualizerCheck',
-    'Fix144AccuracyCheck', 'Fix145OptimizeCheck', 'Fix146ImproveCheck', 'Fix147PlayClipCheck', 'Fix148MediaDiscoveryCheck', 'Fix149AuditCheck', 'Fix150Check', 'Fix151Check', 'Fix152Check', 'Fix153Check', 'Fix154Check',
-    'Fix155HostTest', 'Fix155Check', 'Fix156HostTest', 'Fix156Check', 'Fix157HostTest', 'Fix157Check', 'Fix158HostTest', 'Fix158Check', 'Fix159Check', 'Fix160Check', 'Fix161Check',
-    'LiveParallelLyricsCheck', 'GalleryCheck',
-    'SpotifyIdCheck', 'LiveMediaCheck', 'SourceChainCheck', 'ExtraSourcesCheck', 'RecordingCheck',
-    'AggregateCheck', 'LatencyCheck', 'ProgressStateCheck', 'ProviderFormatCheck', 'CandidateCheck',
-    'ManualLyricsCheck', 'RomajiCheck', 'KaraokeCheck', 'RubyLayoutCheck',
-    'PersistenceAndRecentCheck', 'PerfAndPopupCheck'
-)
-$sources = @($names | ForEach-Object { Join-Path $PSScriptRoot "$_.java" })
-
-& $tc.Javac -encoding UTF-8 -source 8 -target 8 -classpath "$($tc.AndroidJar);$stubsJar;$loader;$bridge;$readingClasspath" -d $classes @sources
+$sources = @(Get-ChildItem $PSScriptRoot -Filter '*.java' | Sort-Object Name | ForEach-Object FullName)
+& $tc.Javac -encoding UTF-8 -source 8 -target 8 -classpath "$($tc.AndroidJar);$stubsJar;$loader;$readingClasspath" -d $classes @sources
 if ($LASTEXITCODE -ne 0) { throw 'Check compilation failed' }
 
-$hostTests = @(
-    'local.launcherfix.Fix155HostTest',
-    'local.launcherfix.Fix156HostTest',
-    'local.launcherfix.Fix157HostTest',
-    'local.launcherfix.Fix158HostTest'
-)
+$hostTests = @(Get-ChildItem $PSScriptRoot -Filter '*HostTest.java' | Sort-Object Name | ForEach-Object { "local.launcherfix.$($_.BaseName)" })
+$hostCp = "$loader;$stubsJar;$classes;$($tc.AndroidJar);$readingClasspath"
 foreach ($hostTest in $hostTests) {
-    & $tc.Java -classpath "$loader;$classes" $hostTest
+    & $tc.Java -classpath $hostCp $hostTest
     if ($LASTEXITCODE -ne 0) { throw "$hostTest failed" }
 }
 if ($HostOnly) {
-    Write-Output 'HOST_TESTS_OK'
+    Write-Output "HOST_TESTS_OK ($($hostTests.Count) suites)"
     exit 0
 }
 
@@ -73,21 +55,48 @@ if (Test-Path -LiteralPath $checkArchive) { Remove-Item -LiteralPath $checkArchi
 & "$($tc.BuildTools)\d8.bat" --release --min-api 26 --lib $tc.AndroidJar --output $checkArchive $testJar $stubsJar $loader @readingLibraries
 if ($LASTEXITCODE -ne 0) { throw 'Check dex packaging failed' }
 
-& python (Join-Path $release 'package-reading.py') 'validation/dex/checks-bundle.jar'
-if ($LASTEXITCODE -ne 0) { throw 'Dictionary packaging into check archive failed' }
-
-$bridgeDex = Join-Path $release 'bridge\dex\classes.dex'
 $remoteCheckJar = '/data/local/tmp/liquid-check-bundle.jar'
-$remoteBridgeDex = '/data/local/tmp/liquid-check-bridge.dex'
+$remoteNativeLib = '/data/local/tmp/libliquid_blur.so'
 
 & $tc.Adb connect $Tv | Out-Null
+$tvAbi = (& $tc.Adb -s $Tv shell getprop ro.product.cpu.abi).Trim()
+if (-not $tvAbi) { $tvAbi = 'armeabi-v7a' }
+$nativeCandidates = @(
+    (Join-Path $release "build\jni-out\$tvAbi\libliquid_blur.so"),
+    (Join-Path $release "work\lib\$tvAbi\libliquid_blur.so")
+)
+$nativeLib = $nativeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+
 try {
     & $tc.Adb -s $Tv push $checkArchive $remoteCheckJar
     if ($LASTEXITCODE -ne 0) { throw 'Check archive push failed' }
-    & $tc.Adb -s $Tv push $bridgeDex $remoteBridgeDex
-    if ($LASTEXITCODE -ne 0) { throw 'Bridge dex push failed' }
+    if ($nativeLib) {
+        & $tc.Adb -s $Tv push $nativeLib $remoteNativeLib | Out-Null
+        & $tc.Adb -s $Tv shell "chmod 755 $remoteNativeLib" | Out-Null
+    }
 
     $checks = @(
+        'local.launcherfix.Fix191Check',
+        'local.launcherfix.Fix190Check',
+        'local.launcherfix.Fix189Check',
+        'local.launcherfix.Fix188Check',
+        'local.launcherfix.Fix187Check',
+        'local.launcherfix.Fix186Check',
+        'local.launcherfix.Fix185Check',
+        'local.launcherfix.Fix184Check',
+        'local.launcherfix.Fix183Check',
+        'local.launcherfix.Fix182Check',
+        'local.launcherfix.Fix181Check',
+        'local.launcherfix.Fix180Check',
+        'local.launcherfix.Fix179Check',
+        'local.launcherfix.Fix178Check',
+        'local.launcherfix.Fix177Check',
+        'local.launcherfix.Fix176Check',
+        'local.launcherfix.Fix175Check',
+        'local.launcherfix.Fix174Check',
+        'local.launcherfix.Fix173Check',
+        'local.launcherfix.Fix172Check',
+        'local.launcherfix.Fix171Check',
         'local.launcherfix.Fix161Check',
         'local.launcherfix.Fix160Check',
         'local.launcherfix.Fix159Check',
@@ -95,8 +104,6 @@ try {
         'local.launcherfix.Fix157Check',
         'local.launcherfix.Fix156Check',
         'local.launcherfix.Fix155Check',
-        'local.launcherfix.Fix154Check',
-        'local.launcherfix.Fix153Check',
         'local.launcherfix.Fix152Check',
         'local.launcherfix.Fix151Check',
         'local.launcherfix.Fix150Check',
@@ -113,10 +120,7 @@ try {
         'local.launcherfix.BitChordLyricsCheck',
         'local.launcherfix.GenericMediaCheck',
         'local.launcherfix.DirectMediaCheck',
-        'local.launcherfix.MetadataCheck',
-        'local.launcherfix.MultiMediaCheck',
         'local.launcherfix.GalleryCheck',
-        'local.launcherbridge.SpotifyIdCheck',
         'local.launcherfix.SourceChainCheck',
         'local.launcherfix.ExtraSourcesCheck',
         'local.launcherfix.RecordingCheck',
@@ -132,16 +136,14 @@ try {
         'local.launcherfix.PersistenceAndRecentCheck',
         'local.launcherfix.PerfAndPopupCheck'
     )
-    if ($Live) { $checks += 'local.launcherbridge.LiveMediaCheck' }
     if ($LiveLyrics) { $checks += 'local.launcherfix.LiveParallelLyricsCheck' }
 
     foreach ($check in $checks) {
-        $output = & $tc.Adb -s $Tv shell "CLASSPATH=${remoteCheckJar}:${remoteBridgeDex} app_process /system/bin local.launcherfix.CheckRunner $check" 2>&1
+        $output = & $tc.Adb -s $Tv shell "LD_LIBRARY_PATH=/data/local/tmp CLASSPATH=${remoteCheckJar} app_process -Djava.library.path=/data/local/tmp /system/bin local.launcherfix.CheckRunner $check" 2>&1
         $output | Set-Content -Encoding utf8 (Join-Path $PSScriptRoot (($check.Split('.')[-1]) + '-result.txt'))
         $output
         if ($LASTEXITCODE -ne 0) { throw "$check failed" }
     }
 } finally {
-    # Keep device /data/local/tmp clean after test runs
-    & $tc.Adb -s $Tv shell "rm -f $remoteCheckJar $remoteBridgeDex" | Out-Null
+    & $tc.Adb -s $Tv shell "rm -f $remoteCheckJar $remoteNativeLib" | Out-Null
 }

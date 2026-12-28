@@ -26,66 +26,32 @@ public final class PerfAndPopupCheck {
         return 0.2126f * r + 0.7152f * g + 0.0722f * b;
     }
 
-    static byte[] buildV2Packet(int artW, int artH) throws Exception {
-        String id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        JSONObject info = new JSONObject()
-            .put("version", 2)
-            .put("source", "org.videolan.vlc")
-            .put("sessionId", id)
-            .put("sources", new JSONArray().put(new JSONObject()
-                .put("id", id).put("package", "org.videolan.vlc").put("label", "VLC").put("state", 3)))
-            .put("title", "夜に駆ける")
-            .put("artist", "YOASOBI")
-            .put("album", "THE BOOK")
-            .put("spotifyId", "")
-            .put("revision", id + id)
-            .put("playback", new JSONObject()
-                .put("duration", 260000).put("position", 15000).put("updated", 10000)
-                .put("speed", 1).put("state", 3).put("actions", 566));
-        Bitmap bmp = Bitmap.createBitmap(artW, artH, Bitmap.Config.ARGB_8888);
-        bmp.eraseColor(0xff2864b8);
-        ByteArrayOutputStream artOut = new ByteArrayOutputStream();
-        bmp.compress(Bitmap.CompressFormat.JPEG, 90, artOut);
-        bmp.recycle();
-        byte[] artBytes = artOut.toByteArray();
-        byte[] jsonBytes = info.toString().getBytes("UTF-8");
-        ByteArrayOutputStream frame = new ByteArrayOutputStream();
-        DataOutputStream dos = new DataOutputStream(frame);
-        dos.writeInt(0x4c4d4231);
-        dos.writeInt(jsonBytes.length);
-        dos.write(jsonBytes);
-        dos.writeInt(artBytes.length);
-        dos.write(artBytes);
-        return frame.toByteArray();
-    }
-
     public static void main(String[] args) throws Exception {
         if (android.os.Looper.getMainLooper() == null) {
             android.os.Looper.prepareMainLooper();
         }
-        // 1. Bounded artwork decoding for DockMusicPill (96px) & MiniPlayer (800px)
-        byte[] hdPacket = buildV2Packet(800, 600);
-        SpotifyMetadata.Response pillRes = SpotifyMetadata.parse(
-            new DataInputStream(new ByteArrayInputStream(hdPacket)), "", 96);
+        // 1. Direct MediaMetadata snapshot bounded artwork decoding (96px pill vs 768px popup)
+        Bitmap srcArt = Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888);
+        srcArt.eraseColor(0xff2864b8);
+        android.media.MediaMetadata meta = new android.media.MediaMetadata.Builder()
+            .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "夜に駆ける")
+            .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, "YOASOBI")
+            .putBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART, srcArt)
+            .build();
+        android.media.session.PlaybackState pb = new android.media.session.PlaybackState.Builder()
+            .setState(3, 15000L, 1f, 10000L).setActions(566L).build();
+        String sid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        SpotifyMetadata.Response pillRes = MochyMediaBrowser.snapshot(meta, pb, sid, "", 96, "org.videolan.vlc", "VLC");
         check(pillRes.art != null && pillRes.art.getWidth() <= 96 && pillRes.art.getHeight() <= 96,
             "DockMusicPill 96px cap: got " + (pillRes.art == null ? "null" : pillRes.art.getWidth() + "x" + pillRes.art.getHeight()));
         check(pillRes.art.getAllocationByteCount() <= 96 * 96 * 4, "DockMusicPill <=36KB bitmap");
         pillRes.art.recycle();
 
-        SpotifyMetadata.Response miniRes = SpotifyMetadata.parse(
-            new DataInputStream(new ByteArrayInputStream(hdPacket)), "", 800);
+        SpotifyMetadata.Response miniRes = MochyMediaBrowser.snapshot(meta, pb, sid, "", 800, "org.videolan.vlc", "VLC");
         check(miniRes.art != null && miniRes.art.getWidth() == 800 && miniRes.art.getHeight() == 600,
             "MiniPlayer retains 800px source: got " + (miniRes.art == null ? "null" : miniRes.art.getWidth() + "x" + miniRes.art.getHeight()));
         check(miniRes.art.getAllocationByteCount() <= 800 * 800 * 4, "MiniPlayer artwork bounded by requested cap");
-
-        // Oversized v2 (>800) must still be rejected even with small targetMaxSide
-        byte[] overPacket = buildV2Packet(1025, 64);
-        try {
-            SpotifyMetadata.parse(new DataInputStream(new ByteArrayInputStream(overPacket)), "", 96);
-            throw new AssertionError("Oversized v2 art must be rejected before downsampling");
-        } catch (IOException expected) {
-            checks++;
-        }
+        srcArt.recycle();
 
         // 2. Fast inline HSV/RGB parity
         float[] tmpHsv = new float[3];
@@ -196,22 +162,9 @@ public final class PerfAndPopupCheck {
         PopupOptimizer.dismissPopupImmediate(spw);
         check(!spw.isShowing(), "SmoothPopupWindow safe immediate dismiss");
 
-        // 6. JapaneseRomaji cached Tokenizer reuse & trimMemory recovery
-        Lyrics jp = Lyrics.parse("[00:01]夜に駆ける\n[00:04]沈むように溶けてゆくように");
-        Lyrics r1 = JapaneseRomaji.convert(jp);
-        long t0 = System.nanoTime();
-        Lyrics r2 = JapaneseRomaji.convert(jp);
-        long cachedMs = (System.nanoTime() - t0) / 1_000_000L;
-        check(r1.romajiAt(0).equals(r2.romajiAt(0)) && !r2.romajiAt(0).isEmpty(), "Cached tokenizer parity");
-        check(cachedMs < 250L, "Cached tokenizer fast reuse elapsed=" + cachedMs + "ms");
-        JapaneseRomaji.trimMemory(20);
-        Lyrics r3 = JapaneseRomaji.convert(jp);
-        check(r1.romajiAt(0).equals(r3.romajiAt(0)), "Tokenizer recovers cleanly after trimMemory(20)");
-
         System.out.println("PERF_AND_POPUP_CHECK_OK cases=" + checks
             + " right_luma=" + Math.round(rightStageLuma)
             + " pastel_luma=" + Math.round(pastelStageLuma)
-            + " max_seam_step=" + String.format(java.util.Locale.US, "%.2f", maxStepDelta)
-            + " cached_romaji_ms=" + cachedMs);
+            + " max_seam_step=" + String.format(java.util.Locale.US, "%.2f", maxStepDelta));
     }
 }

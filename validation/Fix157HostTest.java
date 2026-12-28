@@ -16,23 +16,19 @@ public final class Fix157HostTest {
     }
 
     public static void main(String[] args) {
-        // 1. Exactly 3 stage styles (Glass, Vinyl, Starfield/Drift); Aurora completely removed
-        check(MusicStageEngine.STYLE_COUNT == 3, "exactly 3 stage visual styles, got " + MusicStageEngine.STYLE_COUNT);
+        // 1. Exactly 2 stage styles (Glass, Vinyl); Aurora & Drift completely removed
+        check(MusicStageEngine.STYLE_COUNT == 2, "exactly 2 stage visual styles, got " + MusicStageEngine.STYLE_COUNT);
         check(MusicStageEngine.STYLE_GLASS == 0, "STYLE_GLASS == 0");
         check(MusicStageEngine.STYLE_VINYL == 1, "STYLE_VINYL == 1");
-        check(MusicStageEngine.STYLE_STARFIELD == 2, "STYLE_STARFIELD == 2");
 
         check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_GLASS) == MusicStageEngine.STYLE_VINYL, "GLASS -> VINYL");
-        check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_VINYL) == MusicStageEngine.STYLE_STARFIELD, "VINYL -> STARFIELD");
-        check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_STARFIELD) == MusicStageEngine.STYLE_GLASS, "STARFIELD -> GLASS");
+        check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_VINYL) == MusicStageEngine.STYLE_GLASS, "VINYL -> GLASS");
 
         check(!MusicStageEngine.usesAtmosphereOnly(MusicStageEngine.STYLE_GLASS), "GLASS keeps artwork dissolve");
         check(MusicStageEngine.usesAtmosphereOnly(MusicStageEngine.STYLE_VINYL), "VINYL uses full smoked atmosphere");
-        check(!MusicStageEngine.usesAtmosphereOnly(MusicStageEngine.STYLE_STARFIELD), "STARFIELD keeps artwork dissolve");
 
         check(!MusicStageEngine.usesOverlay(MusicStageEngine.STYLE_GLASS), "GLASS has zero overlay cost");
         check(MusicStageEngine.usesOverlay(MusicStageEngine.STYLE_VINYL), "VINYL uses overlay");
-        check(MusicStageEngine.usesOverlay(MusicStageEngine.STYLE_STARFIELD), "STARFIELD uses overlay");
 
         // 2. Zero Aurora labels anywhere
         for (int s = 0; s < MusicStageEngine.STYLE_COUNT; s++) {
@@ -48,7 +44,7 @@ public final class Fix157HostTest {
         check(MusicStageEngine.migrateLegacyStyle(0) == MusicStageEngine.STYLE_GLASS, "legacy 0 (GLASS) -> GLASS");
         check(MusicStageEngine.migrateLegacyStyle(1) == MusicStageEngine.STYLE_VINYL, "legacy 1 (VINYL) -> VINYL");
         check(MusicStageEngine.migrateLegacyStyle(2) == MusicStageEngine.STYLE_GLASS, "legacy 2 (removed AURORA) -> GLASS");
-        check(MusicStageEngine.migrateLegacyStyle(3) == MusicStageEngine.STYLE_STARFIELD, "legacy 3 (old STARFIELD) -> STARFIELD");
+        check(MusicStageEngine.migrateLegacyStyle(3) == MusicStageEngine.STYLE_GLASS, "legacy 3 (removed STARFIELD) -> GLASS");
         check(MusicStageEngine.migrateLegacyStyle(-1) == MusicStageEngine.STYLE_GLASS, "negative legacy -> GLASS");
         check(MusicStageEngine.migrateLegacyStyle(99) == MusicStageEngine.STYLE_GLASS, "out-of-range legacy -> GLASS");
 

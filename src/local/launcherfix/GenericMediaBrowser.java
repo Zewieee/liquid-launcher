@@ -45,11 +45,13 @@ final class GenericMediaBrowser {
     static final long MEDIA_BACKOFF_COOLDOWN_MS = 300_000L;
     static final long MEDIA_REJECTED_COOLDOWN_MS = 1_800_000L;
     static final long OTHER_COOLDOWN_MS = 300_000L;
+    private static final long USER_WAKE_DEBOUNCE_MS = 2_500L;
     private static final int MAX_CANDIDATES = 6;
 
     private static volatile String lastConnectedPackage = "";
     private static final Map<String, Long> FAILED_UNTIL = Collections.synchronizedMap(new HashMap<>());
     private static final Map<String, Integer> FAIL_STREAK = Collections.synchronizedMap(new HashMap<>());
+    private static final Map<String, Boolean> REJECTED_KEYS = Collections.synchronizedMap(new HashMap<>());
 
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -63,6 +65,7 @@ final class GenericMediaBrowser {
     private long generation;
     private boolean wanted;
     private long scheduledRetryAt;
+    private long lastUserWakeAt;
 
     static final class Candidate {
         final String key;
@@ -110,8 +113,27 @@ final class GenericMediaBrowser {
 
     void start() {
         requireMain();
+        boolean wasWanted = wanted;
         wanted = true;
+        SystemMediaSessions.ensureListenerRegistered(context);
+        if (!wasWanted) {
+            resetTransientCooldowns();
+        }
         reconcile();
+    }
+
+    void wakeForInteractiveOpen() {
+        requireMain();
+        long now = SystemClock.elapsedRealtime();
+        if (lastUserWakeAt != 0L && now - lastUserWakeAt < USER_WAKE_DEBOUNCE_MS) return;
+        lastUserWakeAt = now;
+        SystemMediaSessions.ensureListenerRegistered(context);
+        resetTransientCooldowns();
+        if (wanted) {
+            scheduledRetryAt = 0L;
+            main.removeCallbacks(retryTask);
+            reconcile();
+        }
     }
 
     void stop() {
@@ -216,6 +238,7 @@ final class GenericMediaBrowser {
 
     private void reconcile() {
         if (!wanted) return;
+        SystemMediaSessions.ensureListenerRegistered(context);
         long now = SystemClock.elapsedRealtime();
         long[] nextRetryHolder = new long[]{Long.MAX_VALUE};
         List<String> recent = RecentApps.list(context);
@@ -451,6 +474,13 @@ final class GenericMediaBrowser {
             };
             controller.registerCallback(entry.callback, main);
             slot.entry = entry;
+            if (!viaMedia3 && slot.browser != null) {
+                // The controller talks to the session binder directly. Keeping the legacy browser
+                // connected (BIND_AUTO_CREATE) only pins the player's service in RAM on this TV.
+                MediaBrowser held = slot.browser;
+                slot.browser = null;
+                try { held.disconnect(); } catch (Exception ignored) {}
+            }
             clearFailure(slot.candidate.key);
             android.util.Log.i("GenericMedia", "Connected " + service.packageName + (viaMedia3 ? " (media3)" : " (browser)"));
             publishEntries();
@@ -526,20 +556,83 @@ final class GenericMediaBrowser {
     }
 
     private static void markFailed(String key, String pkg, boolean rejected) {
+        recordFailureAt(key, pkg, SystemClock.elapsedRealtime(), rejected);
+    }
+
+    private static void recordFailureAt(String key, String pkg, long nowMs, boolean rejected) {
         if (key == null || key.isEmpty()) return;
         int count;
         synchronized (FAIL_STREAK) {
             Integer prev = FAIL_STREAK.get(key);
             count = (prev == null ? 0 : prev) + 1;
             FAIL_STREAK.put(key, count);
+            if (rejected) REJECTED_KEYS.put(key, Boolean.TRUE);
+            else REJECTED_KEYS.remove(key);
+            FAILED_UNTIL.put(key, nowMs + computeCooldownMs(pkg, count, rejected));
         }
-        FAILED_UNTIL.put(key, SystemClock.elapsedRealtime() + computeCooldownMs(pkg, count, rejected));
+    }
+
+    static void recordFailureForTest(String key, String pkg, long nowMs, boolean rejected) {
+        recordFailureAt(key, pkg, nowMs, rejected);
+    }
+
+    static boolean isKeyCooledForTest(String key, long nowMs) {
+        synchronized (FAIL_STREAK) {
+            return isCooled(nowMs, FAILED_UNTIL.get(key));
+        }
     }
 
     private static void clearFailure(String key) {
         if (key == null || key.isEmpty()) return;
-        FAILED_UNTIL.remove(key);
-        FAIL_STREAK.remove(key);
+        synchronized (FAIL_STREAK) {
+            FAILED_UNTIL.remove(key);
+            FAIL_STREAK.remove(key);
+            REJECTED_KEYS.remove(key);
+        }
+    }
+
+    /**
+     * Clears non-rejected (DISCONNECT_NOT_RUNNING) cooldowns when Home regains focus from another
+     * app or the user explicitly opens MiniPlayer, so newly opened players (e.g. BitChord) connect
+     * immediately while explicitly-rejected services stay cooled.
+     */
+    static void resetTransientCooldowns() {
+        synchronized (FAIL_STREAK) {
+            if (FAILED_UNTIL.isEmpty()) return;
+            ArrayList<String> keys = new ArrayList<>(FAILED_UNTIL.keySet());
+            for (int i = 0; i < keys.size(); i++) {
+                String k = keys.get(i);
+                if (!Boolean.TRUE.equals(REJECTED_KEYS.get(k))) {
+                    FAILED_UNTIL.remove(k);
+                    FAIL_STREAK.remove(k);
+                }
+            }
+        }
+    }
+
+    static void clearPackageCooldown(String packageName) {
+        if (packageName == null || packageName.isEmpty()) return;
+        String prefix = packageName + "/";
+        synchronized (FAIL_STREAK) {
+            if (FAILED_UNTIL.isEmpty() && FAIL_STREAK.isEmpty()) return;
+            ArrayList<String> keys = new ArrayList<>(FAILED_UNTIL.keySet());
+            for (int i = 0; i < keys.size(); i++) {
+                String k = keys.get(i);
+                if (k != null && k.startsWith(prefix)) {
+                    FAILED_UNTIL.remove(k);
+                    FAIL_STREAK.remove(k);
+                    REJECTED_KEYS.remove(k);
+                }
+            }
+        }
+    }
+
+    static void clearCooldowns() {
+        synchronized (FAIL_STREAK) {
+            FAILED_UNTIL.clear();
+            FAIL_STREAK.clear();
+            REJECTED_KEYS.clear();
+        }
     }
 
     static boolean isCooled(long nowMs, Long blockedUntil) {
@@ -547,8 +640,7 @@ final class GenericMediaBrowser {
     }
 
     static void clearCooldownsForTests() {
-        FAILED_UNTIL.clear();
-        FAIL_STREAK.clear();
+        clearCooldowns();
     }
 
     private static String componentKey(String pkg, String cls) {

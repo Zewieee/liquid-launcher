@@ -68,11 +68,29 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
     // UI writes these before queueing work. They invalidate already-posted callbacks immediately.
     private volatile boolean closed;
     private volatile boolean requestedResumed = true;
+    private volatile boolean hibernateRequested;
     private volatile long requestSerial;
     private volatile long requestToken;
     private volatile SurfaceTexture visibleSurface;
     private volatile Presentation presentation;
     private long uiUpdates;
+    private volatile int lastVideoPosition = -1, lastVideoDuration;
+    private volatile long lastVideoStamp;
+    private Runnable nextOutputUpdate;
+
+    /** Best estimate of the steady video's position now (any thread); -1 if unknown. */
+    public int estimatedVideoPositionMs() {
+        int position = lastVideoPosition, duration = lastVideoDuration;
+        if (position < 0) return -1;
+        long elapsed = Math.max(0L, android.os.SystemClock.uptimeMillis() - lastVideoStamp);
+        long estimate = position + elapsed;
+        return (int) (duration > 0 ? estimate % duration : estimate);
+    }
+
+    /** UI thread: runs once after the TextureView latches its next frame. */
+    public void onNextOutputUpdate(Runnable task) {
+        nextOutputUpdate = task;
+    }
 
     // The remainder belongs exclusively to worker, except Source.completed and Presentation.
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
@@ -128,6 +146,7 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
     /** UI entry point. The file is pinned by WallpaperVideo before asynchronous decoding. */
     public void video(final File file, final long token, final boolean animate, final String effect) {
         if (closed) return;
+        hibernateRequested = false;
         final long serial = ++requestSerial;
         requestToken = token;
         presentation = null;
@@ -159,6 +178,7 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
     /** Bitmap is borrowed only until upload; this class never recycles caller bitmaps. */
     public void image(final Bitmap bitmap, final long token, final boolean animate, final String effect) {
         if (closed) return;
+        hibernateRequested = false;
         final long serial = ++requestSerial;
         requestToken = token;
         presentation = null;
@@ -224,6 +244,48 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
         });
     }
 
+    /**
+     * Tears down idle EGLContext, pbuffer, and seed GL texture once WallpaperDirect (SurfaceView)
+     * takes over steady video playback, freeing ~6-10 MB of Mali driver Native/GL buffers.
+     * Re-initializes automatically via ensureEgl() on exitDirect / image() / video().
+     */
+    public void hibernate() {
+        if (closed) return;
+        hibernateRequested = true;
+        worker.post(new Runnable() {
+            @Override public void run() {
+                hibernateOnWorker();
+            }
+        });
+    }
+
+    private void hibernateOnWorker() {
+        if (closed || !hibernateRequested || display == EGL14.EGL_NO_DISPLAY) return;
+        if (visibleSurface != null || window != EGL14.EGL_NO_SURFACE || incoming != null || presentation != null) {
+            return;
+        }
+        worker.removeCallbacks(frame);
+        frameQueued = false;
+        active = false;
+        try {
+            if (pbuffer != EGL14.EGL_NO_SURFACE && eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglMakeCurrent(display, pbuffer, pbuffer, eglContext);
+            }
+            releaseEffect();
+            if (current != null) {
+                current.release();
+                current = null;
+            }
+            if (copyProgram != null) {
+                copyProgram.release();
+                copyProgram = null;
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            destroyEgl();
+        }
+    }
+
     public void close() {
         if (closed) return;
         closed = true;
@@ -264,6 +326,7 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
 
     @Override public void onSurfaceTextureAvailable(final SurfaceTexture surface, final int width, final int height) {
         if (closed) return;
+        hibernateRequested = false;
         visibleSurface = surface;
         worker.post(new Runnable() {
             @Override public void run() {
@@ -308,6 +371,7 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
             @Override public void run() {
                 try {
                     if (windowTexture == surface) detachWindow();
+                    if (hibernateRequested) hibernateOnWorker();
                 } catch (Exception error) {
                     failRenderer(error);
                 } finally {
@@ -320,6 +384,11 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
 
     @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {
         ++uiUpdates;
+        Runnable once = nextOutputUpdate;
+        if (once != null) {
+            nextOutputUpdate = null;
+            once.run();
+        }
         checkPresented(surface);
     }
 
@@ -501,6 +570,14 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
         if (current == null || !current.ready()) {
             return;
         }
+        if (current.video != null) {
+            int position = current.video.playbackPositionMs();
+            if (position >= 0) {
+                lastVideoDuration = current.video.playbackDurationMs();
+                lastVideoPosition = position;
+                lastVideoStamp = android.os.SystemClock.uptimeMillis();
+            }
+        }
 
         float progress = transition == null ? 0f
             : Math.min(1f, (System.nanoTime() - transitionStart) / (float) transition.durationNs);
@@ -655,6 +732,8 @@ public final class WallpaperRenderer implements TextureView.SurfaceTextureListen
         EGL14.eglTerminate(display);
         display = EGL14.EGL_NO_DISPLAY;
         eglContext = EGL14.EGL_NO_CONTEXT;
+        config = null;
+        copyProgram = null;
         window = pbuffer = EGL14.EGL_NO_SURFACE;
         windowSurface = null;
         windowTexture = null;

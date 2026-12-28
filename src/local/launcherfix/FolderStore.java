@@ -15,7 +15,14 @@ public final class FolderStore {
     private static final String FILE="app_folders.json";
     private static final int VERSION=1,MAX_BYTES=262144,MAX_FOLDERS=128,MAX_MEMBERS=512;
     private static final Pattern PACKAGE=Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
+    private static volatile Snapshot sCachedSnapshot;
+    private static volatile String sCachedPath;
     private FolderStore() {}
+
+    public static void invalidateCache() {
+        sCachedSnapshot = null;
+        sCachedPath = null;
+    }
 
     public static final class Folder {
         public final String id,name,anchorComponentKey;
@@ -39,12 +46,30 @@ public final class FolderStore {
     public static String componentKey(Context context,String id) {return context.getPackageName()+"/.folder."+id;}
     private static AtomicFile file(Context context) {return new AtomicFile(new File(context.getFilesDir(),FILE));}
 
-    public static synchronized Snapshot read(Context context) throws IOException {
+    public static Snapshot read(Context context) throws IOException {
+        File baseFile = new File(context.getFilesDir(), FILE);
+        String targetPath = baseFile.getAbsolutePath();
+        Snapshot cached = sCachedSnapshot;
+        if (cached != null && targetPath.equals(sCachedPath)) return cached;
+        return readSynchronized(context, targetPath);
+    }
+
+    private static synchronized Snapshot readSynchronized(Context context, String targetPath) throws IOException {
+        Snapshot cached = sCachedSnapshot;
+        if (cached != null && targetPath.equals(sCachedPath)) return cached;
         AtomicFile atomic=file(context);File base=atomic.getBaseFile();File backup=new File(base.getPath()+".bak");
         if(base.length()>MAX_BYTES||backup.length()>MAX_BYTES)throw new IOException("Folder data is too large");
         byte[] bytes;
         try {bytes=atomic.readFully();}
-        catch(FileNotFoundException error) {if(!base.exists()&&!backup.exists())return Snapshot.empty();throw error;}
+        catch(FileNotFoundException error) {
+            if(!base.exists()&&!backup.exists()){
+                Snapshot empty=Snapshot.empty();
+                sCachedPath=targetPath;
+                sCachedSnapshot=empty;
+                return empty;
+            }
+            throw error;
+        }
         if(bytes.length>MAX_BYTES)throw new IOException("Folder data is too large");
         try {
             String json=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -56,25 +81,34 @@ public final class FolderStore {
             JSONArray array=root.getJSONArray("folders");
             if(array.length()>MAX_FOLDERS)throw new IOException("Too many folders");
             ArrayList<Folder> folders=new ArrayList<>();HashSet<String> ids=new HashSet<>(),members=new HashSet<>();
+            // Structure errors above reject the file; a bad record or member below is skipped, so
+            // one damaged entry can neither hide every folder nor block all later edits.
             for(int i=0;i<array.length();i++) {
-                JSONObject object=array.getJSONObject(i);String id=string(object,"id"),name=string(object,"name");
-                if(!UUID.fromString(id).toString().equals(id)||!ids.add(id))throw new IOException("Invalid folder ID");
-                if(!normalizeName(name).equals(name))throw new IOException("Invalid folder name");
-                JSONArray packages=object.getJSONArray("packages");
-                if(packages.length()>MAX_MEMBERS)throw new IOException("Too many folder members");
-                ArrayList<String> names=new ArrayList<>();
-                for(int p=0;p<packages.length();p++) {
-                    Object packageValue=packages.get(p);
-                    if(!(packageValue instanceof String))throw new IOException("Invalid package name");
-                    String pkg=(String)packageValue;validatePackage(pkg);
-                    if(!members.add(pkg))throw new IOException("Duplicate folder membership");
-                    names.add(pkg);
+                try {
+                    JSONObject object=array.getJSONObject(i);String id=string(object,"id"),name=normalizeName(string(object,"name"));
+                    if(!UUID.fromString(id).toString().equals(id)||!ids.add(id))throw new IOException("Invalid folder ID");
+                    JSONArray packages=object.getJSONArray("packages");
+                    ArrayList<String> names=new ArrayList<>();
+                    for(int p=0;p<packages.length()&&names.size()<MAX_MEMBERS;p++) {
+                        Object packageValue=packages.get(p);
+                        if(!(packageValue instanceof String))continue;
+                        String pkg=(String)packageValue;
+                        try {validatePackage(pkg);} catch(IOException invalid) {continue;}
+                        if(members.add(pkg))names.add(pkg);
+                    }
+                    String anchor=null;
+                    if(object.has("anchor")&&!object.isNull("anchor")) {
+                        try {anchor=validateAnchor(string(object,"anchor"));} catch(IOException invalid) {anchor=null;}
+                    }
+                    folders.add(new Folder(id,name,names,anchor));
+                } catch(IOException|JSONException|IllegalArgumentException invalidRecord) {
+                    android.util.Log.w("TvHome.Folders","Skipping invalid folder record "+i,invalidRecord);
                 }
-                String anchor=null;
-                if(object.has("anchor")&&!object.isNull("anchor"))anchor=validateAnchor(string(object,"anchor"));
-                folders.add(new Folder(id,name,names,anchor));
             }
-            return new Snapshot(folders);
+            Snapshot result = new Snapshot(folders);
+            sCachedPath = targetPath;
+            sCachedSnapshot = result;
+            return result;
         } catch(JSONException|IllegalArgumentException error) {throw new IOException("Cannot read folder data",error);}
     }
 
@@ -155,7 +189,11 @@ public final class FolderStore {
         } catch(JSONException error) {throw new IOException("Cannot save folders",error);}
         if(bytes.length>MAX_BYTES)throw new IOException("Folder data is too large");
         AtomicFile atomic=file(context);FileOutputStream stream=null;
-        try {stream=atomic.startWrite();stream.write(bytes);atomic.finishWrite(stream);}
-        catch(IOException|RuntimeException error) {if(stream!=null)atomic.failWrite(stream);throw new IOException("Cannot save folders",error);}
+        try {
+            stream=atomic.startWrite();stream.write(bytes);atomic.finishWrite(stream);
+            sCachedPath=atomic.getBaseFile().getAbsolutePath();
+            sCachedSnapshot=snapshot;
+        }
+        catch(IOException|RuntimeException error) {if(stream!=null)atomic.failWrite(stream);invalidateCache();throw new IOException("Cannot save folders",error);}
     }
 }

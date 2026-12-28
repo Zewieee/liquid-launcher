@@ -8,6 +8,8 @@ import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -59,10 +61,180 @@ public final class WallpaperMedia {
             .putLong("settings_revision", revision).apply();
     }
 
+    static boolean isBlockedInternalPath(String canonicalPath, String dataCanon, String pkg) {
+        if (canonicalPath == null || canonicalPath.isEmpty() || canonicalPath.indexOf('\0') >= 0) return true;
+        if (dataCanon != null && !dataCanon.isEmpty()
+                && (canonicalPath.equals(dataCanon) || canonicalPath.startsWith(dataCanon + "/"))) {
+            return true;
+        }
+        if (pkg != null && !pkg.isEmpty()
+                && (canonicalPath.equals("/data/data/" + pkg) || canonicalPath.startsWith("/data/data/" + pkg + "/"))) {
+            return true;
+        }
+        return matchesDirPrefix(canonicalPath, "/data/data")
+            || matchesDirPrefix(canonicalPath, "/data/user")
+            || matchesDirPrefix(canonicalPath, "/data/user_de")
+            || matchesDirPrefix(canonicalPath, "/data/system")
+            || matchesDirPrefix(canonicalPath, "/data/misc")
+            || matchesDirPrefix(canonicalPath, "/proc")
+            || matchesDirPrefix(canonicalPath, "/sys")
+            || matchesDirPrefix(canonicalPath, "/dev");
+    }
+
+    private static boolean matchesDirPrefix(String path, String prefix) {
+        return path.equals(prefix) || path.startsWith(prefix + "/");
+    }
+
+    static boolean isAllowedLocalFilePath(String canonicalPath, String dataCanon, String pkg) {
+        return canonicalPath != null && canonicalPath.startsWith("/")
+            && !isBlockedInternalPath(canonicalPath, dataCanon, pkg);
+    }
+
+    /** True only for files directly inside the launcher's private wallpapers folder or legacy live-wallpaper.mp4. */
+    static boolean isOwnedWallpaperPath(String fileCanon, String appWallsCanon, String legacyCanon) {
+        if (fileCanon == null || fileCanon.isEmpty()) return false;
+        if (legacyCanon != null && !legacyCanon.isEmpty() && fileCanon.equals(legacyCanon)) {
+            return true;
+        }
+        if (appWallsCanon == null || appWallsCanon.isEmpty()) return false;
+        String prefix = appWallsCanon.endsWith("/") ? appWallsCanon : (appWallsCanon + "/");
+        if (!fileCanon.startsWith(prefix)) return false;
+        String rest = fileCanon.substring(prefix.length());
+        return !rest.isEmpty() && rest.indexOf('/') < 0 && rest.indexOf('\\') < 0;
+    }
+
+    static final class ImportResult {
+        final File file;
+        final boolean duplicate;
+
+        ImportResult(File file, boolean duplicate) {
+            this.file = file;
+            this.duplicate = duplicate;
+        }
+    }
+
     public static File copy(Context context, Uri uri) throws IOException {
+        return copyWithResult(context, uri).file;
+    }
+
+    static ImportResult copyWithResult(Context context, Uri uri) throws IOException {
         checkCancelled();
-        if (uri == null || (!"content".equals(uri.getScheme()) && !"file".equals(uri.getScheme())))
-            throw new IOException("Choose a local image or MP4 file");
+        if (uri == null) throw new IOException("Choose a local image or MP4 file");
+        String scheme = uri.getScheme();
+        if ("content".equals(scheme)) {
+            try (android.os.ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(uri, "r")) {
+                if (pfd == null) throw new IOException("Cannot read wallpaper");
+                verifyNotAppInternalFd(context, pfd, false);
+                try (InputStream source = new java.io.FileInputStream(pfd.getFileDescriptor())) {
+                    return copyStreamToWallpapers(context, source, displayName(context, uri));
+                }
+            }
+        }
+        if ("file".equals(scheme)) {
+            String authority = uri.getAuthority();
+            String rawPath = uri.getPath();
+            if ((authority != null && !authority.isEmpty()) || rawPath == null || rawPath.isEmpty()
+                    || rawPath.indexOf('\0') >= 0) {
+                throw new IOException("Choose a local image or MP4 file");
+            }
+            File target = new File(rawPath).getCanonicalFile();
+            String pkg = context.getPackageName();
+            File dataDir = context.getDataDir();
+            String dataCanon = dataDir != null ? dataDir.getCanonicalPath() : ("/data/data/" + pkg);
+            if (!isAllowedLocalFilePath(target.getPath(), dataCanon, pkg) || !target.isFile()) {
+                throw new IOException("Refusing internal sandbox URI");
+            }
+            try (android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(
+                    target, android.os.ParcelFileDescriptor.MODE_READ_ONLY)) {
+                if (pfd == null) throw new IOException("Cannot read wallpaper");
+                verifyNotAppInternalFd(context, pfd, true);
+                try (InputStream source = new java.io.FileInputStream(pfd.getFileDescriptor())) {
+                    return copyStreamToWallpapers(context, source, sanitizeName(target.getName()));
+                }
+            }
+        }
+        throw new IOException("Choose a local image or MP4 file");
+    }
+
+    static File copyStagedFile(Context context, File stagedFile, String rawDisplayName) throws IOException {
+        return copyStagedWithResult(context, stagedFile, rawDisplayName).file;
+    }
+
+    static ImportResult copyStagedWithResult(Context context, File stagedFile, String rawDisplayName) throws IOException {
+        checkCancelled();
+        if (stagedFile == null || !stagedFile.isFile()) throw new IOException("Cannot read staged wallpaper");
+        try (InputStream source = new java.io.FileInputStream(stagedFile)) {
+            return copyStreamToWallpapers(context, source, sanitizeName(rawDisplayName));
+        }
+    }
+
+    private static void verifyNotAppInternalFd(Context context, android.os.ParcelFileDescriptor pfd,
+                                               boolean requireRegularFilePath) throws IOException {
+        String pkg = context.getPackageName();
+        File dataDir = context.getDataDir();
+        String dataCanon = dataDir != null ? dataDir.getCanonicalPath() : ("/data/data/" + pkg);
+        if (requireRegularFilePath) {
+            try {
+                StructStat st = Os.fstat(pfd.getFileDescriptor());
+                if (st == null || !OsConstants.S_ISREG(st.st_mode)) {
+                    throw new IOException("Refusing non-regular wallpaper file");
+                }
+            } catch (ErrnoException error) {
+                throw new IOException("Cannot inspect wallpaper file", error);
+            }
+        }
+        String linkTarget = null;
+        try {
+            linkTarget = Os.readlink("/proc/self/fd/" + pfd.getFd());
+        } catch (ErrnoException ignored) {}
+        if (linkTarget != null && linkTarget.startsWith("/")) {
+            String resolved = new File(linkTarget).getCanonicalPath();
+            if (isBlockedInternalPath(resolved, dataCanon, pkg)) {
+                throw new IOException("Refusing internal sandbox URI");
+            }
+        } else if (requireRegularFilePath) {
+            throw new IOException("Refusing internal sandbox URI");
+        }
+    }
+
+    private static String sanitizeName(String raw) {
+        String name = raw == null ? "wallpaper" : raw;
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (slash >= 0) name = name.substring(slash + 1);
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) name = name.substring(0, dot);
+        name = name.replaceAll("[^\\p{L}\\p{N} _-]", "_").trim();
+        if (name.isEmpty()) name = "wallpaper";
+        return name.substring(0, Math.min(64, name.length()));
+    }
+
+    /**
+     * Checks EVERY accepted wallpaper in folder (both personal-* and wp-*, regardless of jpg/jpeg casing)
+     * so re-importing any existing image or video never creates a duplicate file.
+     */
+    static File findDuplicateInFolder(File folder, File stage) throws IOException {
+        if (folder == null || stage == null || !folder.isDirectory() || !stage.isFile()) return null;
+        File[] existing = folder.listFiles();
+        if (existing == null || existing.length == 0) return null;
+        java.util.Arrays.sort(existing, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        long stageLen = stage.length();
+        String stageCanon;
+        try { stageCanon = stage.getCanonicalPath(); } catch (IOException ignored) { stageCanon = stage.getAbsolutePath(); }
+        for (File candidate : existing) {
+            checkCancelled();
+            if (candidate == null || candidate.equals(stage) || !accepts(candidate)) continue;
+            if (candidate.length() != stageLen) continue;
+            String candCanon;
+            try { candCanon = candidate.getCanonicalPath(); } catch (IOException ignored) { candCanon = candidate.getAbsolutePath(); }
+            if (stageCanon.equals(candCanon)) continue;
+            if (WallpaperIntegrity.sameContent(stage, candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static ImportResult copyStreamToWallpapers(Context context, InputStream source, String safeName) throws IOException {
         File external = context.getExternalFilesDir(null);
         if (external == null) throw new IOException("Wallpaper storage unavailable");
         File folder = new File(external, "wallpapers");
@@ -72,38 +244,43 @@ public final class WallpaperMedia {
         File destination = null;
         boolean published = false;
         try {
-            try (InputStream source = context.getContentResolver().openInputStream(uri)) {
-                if (source == null) throw new IOException("Cannot read wallpaper");
-                try (BufferedInputStream input = new BufferedInputStream(source);
-                        FileOutputStream output = new FileOutputStream(stage)) {
-                    // Providers may omit or mislabel MIME/name; enforce limits from the bytes.
-                    long limit = imageHeader(input) ? IMAGE_LIMIT : VIDEO_LIMIT;
-                    byte[] buffer = new byte[64 * 1024];
-                    long total = 0;
-                    int count;
-                    while ((count = input.read(buffer)) != -1) {
-                        checkCancelled();
-                        total += count;
-                        if (total > limit) throw new IOException("Wallpaper exceeds size limit");
-                        output.write(buffer, 0, count);
-                    }
-                    if (total == 0) throw new IOException("Empty wallpaper");
-                    output.getFD().sync();
+            if (source == null) throw new IOException("Cannot read wallpaper");
+            try (BufferedInputStream input = new BufferedInputStream(source);
+                    FileOutputStream output = new FileOutputStream(stage)) {
+                // Providers may omit or mislabel MIME/name; enforce limits from the bytes.
+                long limit = imageHeader(input) ? IMAGE_LIMIT : VIDEO_LIMIT;
+                byte[] buffer = new byte[64 * 1024];
+                long total = 0;
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    checkCancelled();
+                    total += count;
+                    if (total > limit) throw new IOException("Wallpaper exceeds size limit");
+                    output.write(buffer, 0, count);
                 }
+                if (total == 0) throw new IOException("Empty wallpaper");
+                output.getFD().sync();
             }
             checkCancelled();
             String extension = validatedExtension(stage);
             checkCancelled();
-            String name = displayName(context, uri);
+            // Reject duplicate storage across ALL existing wallpapers (wp-*, personal-*, .jpg/.jpeg, etc.).
+            File duplicate = findDuplicateInFolder(folder, stage);
+            if (duplicate != null) {
+                WallpaperIntegrity.deepCheck(context, duplicate);
+                published = true;
+                return new ImportResult(duplicate, true);
+            }
             checkCancelled();
-            destination = File.createTempFile("wp-" + name + "-", extension, folder);
+            destination = File.createTempFile("wp-" + safeName + "-", extension, folder);
             // Reserve our own empty name first, so an existing wallpaper is never replaced.
             checkCancelled();
             try { Os.rename(stage.getAbsolutePath(), destination.getAbsolutePath()); }
             catch (ErrnoException error) { throw new IOException("Cannot save wallpaper", error); }
             checkCancelled();
             published = true;
-            return destination;
+            WallpaperIntegrity.record(context, destination);
+            return new ImportResult(destination, false);
         } catch (RuntimeException error) {
             throw new IOException("Invalid or unreadable image/MP4", error);
         } finally {

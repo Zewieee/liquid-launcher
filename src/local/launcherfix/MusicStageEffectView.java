@@ -15,8 +15,7 @@ import android.view.View;
 
 /**
  * Zero-permission, zero-per-frame-allocation Liquid Glass stage overlay renderer for MiniPlayer.
- * Renders STYLE_VINYL (rotating record + album label + pivoting tonearm) and STYLE_STARFIELD
- * (breathing glass halo rings + 36 floating bokeh motes clearing the lyrics corridor).
+ * Renders STYLE_VINYL (rotating record + album label + pivoting tonearm) balanced in the left poster slot.
  */
 final class MusicStageEffectView extends View {
     private static final String PREFS_NAME = "liquid_music_stage";
@@ -57,9 +56,7 @@ final class MusicStageEffectView extends View {
         private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
         private final Paint armPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint motePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         private final Matrix artMatrix = new Matrix();
-        private final Matrix moteMatrix = new Matrix();
         private final Matrix sheenMatrix = new Matrix();
 
         // Cached shaders (rebuilt strictly on dimension, color-bucket, style, or artwork-gen changes)
@@ -67,7 +64,6 @@ final class MusicStageEffectView extends View {
         private RadialGradient vinylHaloShader;
         private RadialGradient vinylBodyShader;
         private SweepGradient vinylSheenShader;
-        private RadialGradient moteShader;
 
         private Bitmap cachedArt;
         private int cachedArtGen = -1;
@@ -147,10 +143,6 @@ final class MusicStageEffectView extends View {
                         0x00ffffff, 0x1c000000 | softWhite, 0x00ffffff
                     },
                     new float[]{0f, 0.11f, 0.24f, 0.50f, 0.61f, 0.76f});
-            } else if (style == MusicStageEngine.STYLE_STARFIELD) {
-                moteShader = new RadialGradient(0f, 0f, 1f,
-                    new int[]{0xf0000000 | pearl, 0x72000000 | quantRgb, 0x00000000 | quantRgb},
-                    new float[]{0f, 0.42f, 1f}, Shader.TileMode.CLAMP);
             }
         }
 
@@ -161,8 +153,6 @@ final class MusicStageEffectView extends View {
             ensureShaders(w, h, accentRgb, style);
             if (style == MusicStageEngine.STYLE_VINYL) {
                 drawVinyl(canvas, w, h, accentRgb);
-            } else if (style == MusicStageEngine.STYLE_STARFIELD) {
-                drawStarfield(canvas, w, h, accentRgb);
             }
         }
 
@@ -272,52 +262,6 @@ final class MusicStageEffectView extends View {
             canvas.drawCircle(pivotX, pivotY, 8.5f * dp, fillPaint);
             fillPaint.setColor(0xdcffffff);
             canvas.drawCircle(pivotX, pivotY, 4.2f * dp, fillPaint);
-        }
-
-        private void drawStarfield(Canvas canvas, int w, int h, int accentRgb) {
-            float act = engine.activity;
-            int pearl = blendWithWhite(accentRgb, 0.72f);
-
-            // 1. Three soft breathing halo rings centered gently in the left artwork field
-            float ringCx = w * 0.27f;
-            float ringCy = h * 0.42f;
-            float maxR = Math.min(w * 0.24f, h * 0.40f);
-            strokePaint.setStrokeWidth(Math.max(1f, 1.25f * dp));
-            for (int rIdx = 0; rIdx < 3; rIdx++) {
-                float cycle = (float) ((engine.phaseSec * 0.24 + rIdx / 3.0) % 1.0);
-                float rad = maxR * (0.28f + 0.72f * cycle);
-                float env = (float) Math.sin(Math.PI * cycle);
-                int ringA = Math.min(255, Math.round(env * (18f + 46f * act)));
-                if (ringA > 2) {
-                    strokePaint.setColor((ringA << 24) | pearl);
-                    canvas.drawCircle(ringCx, ringCy, rad, strokePaint);
-                }
-            }
-
-            // 2. 36 pre-allocated luminous bokeh motes attenuated cleanly over right lyrics zone
-            if (moteShader == null) return;
-            float minDim = Math.min(w, h);
-            motePaint.setShader(moteShader);
-            for (int i = 0; i < engine.moteCount; i++) {
-                float mx = engine.moteX[i];
-                float my = engine.moteY[i];
-                float corridor = MusicStageEngine.lyricsCorridorWeight(mx, my);
-                float twinkle = 0.58f + 0.42f * (float) Math.sin(engine.phaseSec * 1.85 + engine.motePhase[i]);
-                float alphaFrac = corridor * twinkle * (0.34f + 0.66f * act) * (0.45f + 0.55f * engine.moteDepth[i]);
-                int alpha = Math.min(255, Math.round(215f * alphaFrac));
-                if (alpha < 4) continue;
-
-                float px = mx * w;
-                float py = my * h;
-                float rad = Math.max(2.5f * dp, engine.moteRadiusNorm[i] * minDim * (0.85f + 0.30f * act));
-                moteMatrix.reset();
-                moteMatrix.setScale(rad, rad);
-                moteMatrix.postTranslate(px, py);
-                moteShader.setLocalMatrix(moteMatrix);
-                motePaint.setAlpha(alpha);
-                canvas.drawCircle(px, py, rad, motePaint);
-            }
-            motePaint.setShader(null);
         }
     }
 

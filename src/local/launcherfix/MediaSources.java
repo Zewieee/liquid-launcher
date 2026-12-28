@@ -73,9 +73,12 @@ public final class MediaSources {
         if ("localhost".equals(lower) || lower.endsWith(".localhost") || lower.endsWith(".local")) {
             return false;
         }
-        if (lower.equals("::1") || lower.equals("::") || lower.startsWith("fe80:")
-                || lower.startsWith("fc") || lower.startsWith("fd")) {
-            return false;
+        if (lower.indexOf(':') >= 0) {
+            // IPv6 literal: loopback, unspecified, link-local and unique-local (fc00::/7) are private.
+            if (lower.equals("::1") || lower.equals("::") || lower.startsWith("fe80:")
+                    || lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("::ffff:")) {
+                return false;
+            }
         }
         if (lower.startsWith("127.") || lower.startsWith("10.") || lower.startsWith("0.")
                 || lower.startsWith("169.254.") || lower.startsWith("192.168.")) {

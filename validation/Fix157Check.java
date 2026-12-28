@@ -132,17 +132,13 @@ public final class Fix157Check {
         }
 
         String[] requiredFields = {
-            "stageStyleButton", "bridgeButton",
+            "stageStyleButton",
             "sourceButton", "openAppButton", "rubyStage", "plainScroll"
         };
         for (String name : requiredFields) {
             check(fieldNames.contains(name), "essential Music Player control retained: " + name);
         }
-
-        // 6. Bridge button policy stays intact
-        check(MiniPlayer.bridgeButtonMode(false, false) == MiniPlayer.BRIDGE_BTN_ENABLE, "bridge enable");
-        check(MiniPlayer.bridgeButtonMode(true, false) == MiniPlayer.BRIDGE_BTN_PERSIST, "bridge persist");
-        check(MiniPlayer.bridgeButtonMode(true, true) == MiniPlayer.BRIDGE_BTN_HIDDEN, "bridge hidden");
+        check(!fieldNames.contains("bridgeButton"), "bridgeButton removed from MiniPlayer.Session");
 
         System.out.println("FIX157_CHECK_OK cases=" + checks
             + " glass_chroma=" + chromaDiff

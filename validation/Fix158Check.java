@@ -116,12 +116,12 @@ public final class Fix158Check {
         check(fields.contains("stageStyleButton"), "stageStyleButton retained (moved down to actionRow)");
         check(fields.contains("sourceButton"), "sourceButton retained");
         check(fields.contains("openAppButton"), "openAppButton retained");
-        check(fields.contains("bridgeButton"), "conditional bridgeButton retained");
+        check(!fields.contains("bridgeButton"), "bridgeButton removed");
         check(fields.contains("rubyStage") && fields.contains("plainScroll"), "lyrics views retained");
 
-        // 6. Active bridge lookup for RAM cleaner protection remains intact
-        Method bridgeLookup = SpotifyMetadata.class.getDeclaredMethod("activeBridgePackageAndLabel");
-        check(bridgeLookup != null, "RAM cleaner music-app protection hook preserved");
+        // 6. Active direct lookup for RAM cleaner protection remains intact
+        Method directLookup = SpotifyMetadata.class.getDeclaredMethod("activeDirectPackageAndLabel");
+        check(directLookup != null, "RAM cleaner music-app protection hook preserved");
 
         System.out.println("FIX158_CHECK_OK cases=" + checks
             + " art34_rgb=" + r + "," + g + "," + b

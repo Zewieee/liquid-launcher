@@ -22,20 +22,16 @@ public final class Fix155HostTest {
         check(!MediaSources.supports(4L, 127, true), "PLAY-only actions must not claim pause support");
         check(!MediaSources.supports(0L, 127, true), "zero actions rejects pause");
 
-        // 2. MusicStageEngine: 3 Liquid Glass stage styles policy (Sleep & Aurora removed in fix.157/158)
-        check(MusicStageEngine.STYLE_COUNT == 3, "3 stage visual styles");
+        // 2. MusicStageEngine: 2 Liquid Glass stage styles policy (Sleep, Aurora & Drift removed in fix.157/158/183)
+        check(MusicStageEngine.STYLE_COUNT == 2, "2 stage visual styles");
         check(MusicStageEngine.normalizeStyle(-5) == MusicStageEngine.STYLE_GLASS, "negative style clamps to GLASS");
         check(MusicStageEngine.normalizeStyle(99) == MusicStageEngine.STYLE_GLASS, "out-of-range style clamps to GLASS");
         check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_GLASS) == MusicStageEngine.STYLE_VINYL, "GLASS -> VINYL");
-        check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_VINYL) == MusicStageEngine.STYLE_STARFIELD, "VINYL -> STARFIELD");
-        check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_STARFIELD) == MusicStageEngine.STYLE_GLASS, "STARFIELD -> GLASS");
+        check(MusicStageEngine.nextStyle(MusicStageEngine.STYLE_VINYL) == MusicStageEngine.STYLE_GLASS, "VINYL -> GLASS");
         check(!MusicStageEngine.usesAtmosphereOnly(MusicStageEngine.STYLE_GLASS), "GLASS uses artwork dissolve");
         check(MusicStageEngine.usesAtmosphereOnly(MusicStageEngine.STYLE_VINYL), "VINYL uses full smoked atmosphere");
-        check(!MusicStageEngine.usesAtmosphereOnly(MusicStageEngine.STYLE_STARFIELD), "STARFIELD keeps artwork dissolve");
         check(!MusicStageEngine.usesOverlay(MusicStageEngine.STYLE_GLASS), "GLASS has zero overlay cost");
-        check(MusicStageEngine.usesOverlay(MusicStageEngine.STYLE_VINYL)
-            && MusicStageEngine.usesOverlay(MusicStageEngine.STYLE_STARFIELD),
-            "VINYL/STARFIELD activate stage overlay");
+        check(MusicStageEngine.usesOverlay(MusicStageEngine.STYLE_VINYL), "VINYL activates stage overlay");
         for (int s = 0; s < MusicStageEngine.STYLE_COUNT; s++) {
             check(!MusicStageEngine.label(s, true).isEmpty() && !MusicStageEngine.label(s, false).isEmpty(),
                 "style " + s + " has VI & EN labels");
@@ -72,29 +68,12 @@ public final class Fix155HostTest {
         check(eng.spinDegPerSec == 0f && eng.tonearmEngage == 0f && eng.activity == 0f,
             "settled vinyl rests with zero spin & parked tonearm");
 
-        // 6. MusicStageEngine: Aurora & Starfield particle bounds + lyrics corridor clearance
-        eng.setStyle(MusicStageEngine.STYLE_STARFIELD);
-        for (int f = 0; f < 90; f++) {
-            eng.step(16L, true);
-        }
-        check(eng.moteCount == MusicStageEngine.MOTE_COUNT && eng.moteCount >= 32, "pre-allocated bokeh motes");
-        for (int i = 0; i < eng.moteCount; i++) {
-            check(eng.moteX[i] >= -0.05f && eng.moteX[i] <= 1.05f
-                && eng.moteY[i] >= -0.05f && eng.moteY[i] <= 1.05f,
-                "mote " + i + " stays within normalized viewport");
-        }
-        check(MusicStageEngine.lyricsCorridorWeight(0.25f, 0.50f) == 1.0f, "left stage keeps full visual intensity");
-        check(MusicStageEngine.lyricsCorridorWeight(0.78f, 0.45f) <= 0.16f,
-            "right karaoke lyrics zone attenuated for razor-sharp readability");
-        check(MusicStageEngine.lyricsCorridorWeight(0.90f, 0.94f) >= 0.40f,
-            "bottom perimeter keeps subtle ambient glow");
-
-        // 7. Vinyl disc geometry fits strictly inside upper-left stage without overlapping HUD or lyrics
+        // 7. Vinyl disc geometry fits balanced inside left poster corridor without overlapping HUD or lyrics
         float[] geom = MusicStageEngine.vinylGeometry(816f, 458f);
         float cx = geom[0], cy = geom[1], r = geom[2];
-        check(cy - r >= 48f, "vinyl top clears 44dp top utility pills: top=" + (cy - r));
-        check(cy + r <= 252f, "vinyl bottom clears leftBottom title HUD: bottom=" + (cy + r));
-        check(cx + r <= 440f, "vinyl right clears 494dp right lyrics stage: right=" + (cx + r));
+        check(cy - r >= 48f, "vinyl top clears top margin: top=" + (cy - r));
+        check(cy + r <= 288f, "vinyl bottom clears left title HUD: bottom=" + (cy + r));
+        check(cx + r <= 310f, "vinyl right clears right lyrics stage: right=" + (cx + r));
         check(cx - r >= 24f, "vinyl left has breathing margin: left=" + (cx - r));
 
         // 8. Reduced motion / snapState lands immediately

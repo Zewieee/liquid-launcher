@@ -70,22 +70,7 @@ public final class Fix141Check {
             live.close();
         }
 
-        // 3. LyricOffsetStore bounds & formatting
-        check(LyricOffsetStore.clamp(0L) == 0L, "zero offset unchanged");
-        check(LyricOffsetStore.clamp(250L) == 250L && LyricOffsetStore.clamp(-750L) == -750L, "quarter-second offsets preserved");
-        check(LyricOffsetStore.clamp(99999L) == LyricOffsetStore.MAX_MS && LyricOffsetStore.clamp(-99999L) == LyricOffsetStore.MIN_MS,
-            "offsets clamped to [-5000, +5000]");
-        check("0.0s".equals(LyricOffsetStore.formatDelta(0L)), "format zero delta");
-        check("+0.25s".equals(LyricOffsetStore.formatDelta(250L)), "format +0.25s");
-        check("+0.5s".equals(LyricOffsetStore.formatDelta(500L)), "format +0.5s without trailing zero");
-        check("-1.25s".equals(LyricOffsetStore.formatDelta(-1250L)), "format -1.25s");
-        check("Nhịp".equals(LyricOffsetStore.formatPill(0L, true)) && "Sync".equals(LyricOffsetStore.formatPill(0L, false)),
-            "pill label at zero offset");
-        check("Nhịp +0.5s".equals(LyricOffsetStore.formatPill(500L, true)) && "Sync -0.25s".equals(LyricOffsetStore.formatPill(-250L, false)),
-            "pill label with non-zero offset");
-        check(LyricOffsetStore.get(null, "Song", "Artist", 180000L) == 0L, "null context safe read");
-        check(LyricOffsetStore.put(null, "Song", "Artist", 180000L, 500L) == 500L, "null context safe clamped write");
-
+        // 3. LyricOffsetStore removed in fix.169 (dead since fix.157).
         // 4. GenericMediaBrowser prioritization & non-player deprioritization
         check(GenericMediaBrowser.looksLikeMediaPlayer("com.music.bitchord.tv"), "BitChord recognized as media player");
         check(GenericMediaBrowser.looksLikeMediaPlayer("org.videolan.vlc"), "VLC recognized as media player");

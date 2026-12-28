@@ -24,19 +24,7 @@ public final class Fix152Check {
     public static void main(String[] args) throws Exception {
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
 
-        // 1. Bridge-connected never triggers direct fallback even when 0 active sessions
-        check(!SpotifyMetadata.needsDirectFallback(true, 2, 0),
-            "connected bridge with 0 sources must NOT trigger direct fallback");
-        check(!SpotifyMetadata.needsDirectFallback(true, 2, 2),
-            "connected bridge with active sources must NOT trigger direct fallback");
-        check(!SpotifyMetadata.needsDirectFallback(true, 1, 0),
-            "connected v1 bridge must NOT trigger direct fallback");
-        check(SpotifyMetadata.needsDirectFallback(false, 0, 0),
-            "disconnected bridge triggers direct fallback");
-        check(SpotifyMetadata.needsDirectFallback(false, 2, 0),
-            "disconnected v2 state triggers direct fallback");
-
-        // 2. Non-creating bind flags (never BIND_AUTO_CREATE)
+        // 1. Non-creating bind flags (never BIND_AUTO_CREATE)
         int flags = Media3SessionClient.bindFlags();
         check((flags & Context.BIND_AUTO_CREATE) == 0,
             "Media3SessionClient.bindFlags() must never include Context.BIND_AUTO_CREATE");

@@ -20,7 +20,9 @@ public final class AggregateCheck {
         invalidLrc("[00:01]<00:03>One<00:02>Two","inverted word time");
         invalidLrc("[00:02]<00:01>Too early","word before line");
         invalidLrc("[00:20]Outside recording","line outside recording");
-        invalidLrc("[offset:20]\n[00:01]Shifted","offset cannot silently shift timing");
+        check(EnhancedLrc.parse("[offset:20]\n[00:01]Shifted",10000).startAt(0)==980L,"LRC offset applied like Lyrics.parse");
+        check(EnhancedLrc.parse("[00:01]In\n[00:13]Tail",10000).size()==1,"short tail overrun dropped, not whole file");
+        invalidLrc("[offset:abc]\n[00:01]Bad","unparsable offset");
         invalidLrc(String.join("",Collections.nCopies(65537,"a")),"oversized LRC");
         String mm=event("musixmatch",new JSONObject().put("wordByWord",words).put("synced","[00:01]Line fallback"));
         LiveLyrics.Result rich=parse(mm);check(rich.lyrics.hasWords() && rich.lyrics.source().equals("Musixmatch"),"Musixmatch real word timing");

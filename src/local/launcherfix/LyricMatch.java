@@ -1,6 +1,5 @@
 package local.launcherfix;
 
-import com.atilika.kuromoji.ipadic.Tokenizer;
 import java.text.Normalizer;
 import java.util.*;
 import java.util.regex.Matcher;
@@ -39,7 +38,6 @@ final class LyricMatch {
     private static final Pattern MULTI_WS = Pattern.compile("\\s+");
     private static final Pattern NON_ALNUM = Pattern.compile("[^\\p{L}\\p{N}]");
 
-    private Tokenizer tokenizer;
     private final Map<String,String> readings=new HashMap<>();
 
     static boolean hasVersionWords(String text) {
@@ -251,20 +249,11 @@ final class LyricMatch {
 
     String reading(String text) {
         if (text == null || text.isEmpty()) return "";
-        boolean kana = hasKana(text);
-        boolean han = hasHan(text);
-        if (!kana && !han) return text;
+        if (!hasKana(text) || hasHan(text)) return text;
         String cached = readings.get(text);
         if (cached != null) return cached;
         if (Thread.currentThread().isInterrupted()) return text;
-        String result;
-        if (!han) {
-            // Pure hiragana/katakana converts in <0.1ms without cold-loading the 13MB Kuromoji dictionary.
-            result = JapaneseRomaji.kana(text).trim();
-        } else {
-            if (tokenizer == null) tokenizer = JapaneseRomaji.obtainTokenizer();
-            result = JapaneseRomaji.alias(tokenizer, text);
-        }
+        String result = JapaneseRomaji.kana(text).trim();
         if (result.isEmpty()) result = text;
         readings.put(text, result);
         return result;
@@ -305,6 +294,39 @@ final class LyricMatch {
         return title(requested, "", returned);
     }
 
+    private static boolean hasLatin(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Extracts the CJK original half from a "JP - English" or "JP / English" bilingual title
+     * (e.g. "ダンスホールノベル - dancehall novel" -> "ダンスホールノベル") strictly when no
+     * recording-version keyword is present and neither side matches the artist name.
+     * Used only for fallback search & artist+duration-bounded candidate matching.
+     */
+    static String bilingualHalfFallback(String title, String artist) {
+        if (title == null || title.isEmpty()) return "";
+        String cleaned = cleanTitle(title);
+        if (cleaned.isEmpty() || !hasBilingualSeparator(cleaned) || hasVersionWords(cleaned)) return "";
+        String[] parts = BILINGUAL_SEP.split(cleaned, 2);
+        if (parts.length != 2) return "";
+        String left = parts[0].trim(), right = parts[1].trim();
+        if (left.isEmpty() || right.isEmpty()) return "";
+        String safeArtist = artist == null ? "" : artist;
+        if (!safeArtist.isEmpty() && (artistTokensMatch(left, safeArtist) || artistTokensMatch(right, safeArtist))) {
+            return "";
+        }
+        boolean leftCjk = hasKana(left) || hasHan(left);
+        boolean rightCjk = hasKana(right) || hasHan(right);
+        if (leftCjk && !rightCjk && hasLatin(right)) return left;
+        if (rightCjk && !leftCjk && hasLatin(left)) return right;
+        return "";
+    }
+
     boolean title(String requested, String artist, String returned) {
         if (requested == null || returned == null || requested.length() > 512 || returned.length() > 512) return false;
         String cleanReq = cleanTitle(requested), cleanRet = cleanTitle(returned);
@@ -313,7 +335,11 @@ final class LyricMatch {
         String searchRet = artist != null && !artist.isEmpty() ? searchTitle(returned, artist) : cleanRet;
         if ((!searchReq.equals(cleanReq) || !searchRet.equals(cleanRet)) && equivalent(searchReq, searchRet)) return true;
         String dedupReq = dedupeBilingualTitle(searchReq), dedupRet = dedupeBilingualTitle(searchRet);
-        return (!dedupReq.equals(searchReq) || !dedupRet.equals(searchRet)) && equivalent(dedupReq, dedupRet);
+        if ((!dedupReq.equals(searchReq) || !dedupRet.equals(searchRet)) && equivalent(dedupReq, dedupRet)) return true;
+        String biReq = bilingualHalfFallback(searchReq, artist);
+        if (!biReq.isEmpty() && equivalent(biReq, searchRet)) return true;
+        String biRet = bilingualHalfFallback(searchRet, artist);
+        return !biRet.isEmpty() && equivalent(searchReq, biRet);
     }
 
     boolean artist(String requested, String returned) {

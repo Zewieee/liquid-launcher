@@ -22,7 +22,7 @@ public final class WallpaperPlayback {
         boolean removed = false;
         for (Iterator iterator = player.files.iterator(); iterator.hasNext();) {
             File file = (File) iterator.next();
-            if (none || failed.contains(file.getAbsolutePath())) {
+            if (none || failed.contains(file.getAbsolutePath()) || !WallpaperIntegrity.quickCheck(context, file)) {
                 iterator.remove();
                 removed = true;
             }

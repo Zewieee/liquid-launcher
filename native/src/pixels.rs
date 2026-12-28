@@ -13,9 +13,12 @@ fn mix(a:i32,b:i32,t:f32)->i32 { byte((b-a) as f32*t+a as f32) }
 unsafe extern "C" fn icon_kernel(input:*const i32, output:*mut i32, len:i32,w:i32,h:i32,color:i32,
         transparent:i32,glass:i32,found:i32,pr:i32,pg:i32,pb:i32)->u8 {
     catch_unwind(|| {
-        let src=std::slice::from_raw_parts(input,len as usize);
-        let dst=std::slice::from_raw_parts_mut(output,len as usize);
-        dst.copy_from_slice(src);
+        if len <= 0 || input.is_null() || output.is_null() { return false; }
+        let n = len as usize;
+        // Initialize output via raw pointer BEFORE forming &mut [i32] (prevents uninit-slice UB).
+        std::ptr::copy_nonoverlapping(input, output, n);
+        let src=std::slice::from_raw_parts(input,n);
+        let dst=std::slice::from_raw_parts_mut(output,n);
         let tinted=color!=0;let glass=glass!=0;let transparent=transparent!=0;let found=found!=0;
         let solid=glass && !found && (src.iter().filter(|&&p| (p as u32>>24)>=220).count() as f32)>len as f32*0.65;
         let r=if tinted {(color>>16)&255} else {225};
@@ -84,9 +87,23 @@ unsafe extern "C" fn icon_kernel(input:*const i32, output:*mut i32, len:i32,w:i3
 type IconKernel=unsafe extern "C" fn(*const i32,*mut i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32)->u8;
 extern "C" {
     fn lp_icon(env:*mut c_void,pixels:*mut c_void,w:i32,h:i32,color:i32,transparent:u8,glass:u8,found:u8,r:i32,g:i32,b:i32,kernel:IconKernel)->u8;
+    fn lp_transform_icon_bitmap(env:*mut c_void,bitmap:*mut c_void,color:i32,transparent:u8,glass:u8,premultiplied:u8,kernel:IconKernel)->u8;
 }
 #[no_mangle]
 pub unsafe extern "system" fn Java_local_launcherfix_RustPixels_recolourNative(env:*mut c_void,_class:*mut c_void,
         pixels:*mut c_void,w:i32,h:i32,color:i32,transparent:u8,glass:u8,found:u8,r:i32,g:i32,b:i32)->u8 {
     lp_icon(env,pixels,w,h,color,transparent,glass,found,r,g,b,icon_kernel)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_local_launcherfix_RustPixels_transformBitmapNative(
+    env: *mut c_void,
+    _class: *mut c_void,
+    bitmap: *mut c_void,
+    color: i32,
+    transparent: u8,
+    glass: u8,
+    premultiplied: u8,
+) -> u8 {
+    lp_transform_icon_bitmap(env, bitmap, color, transparent, glass, premultiplied, icon_kernel)
 }

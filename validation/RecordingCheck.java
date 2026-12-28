@@ -50,12 +50,6 @@ public final class RecordingCheck {
         wrong=unison();wrong.getJSONObject("data").put("matchScore",.8);check(reference(wrong)==null,"weak match rejected");
         wrong=unison();wrong.getJSONObject("data").put("hidden",true);check(reference(wrong)==null,"hidden record rejected");
         wrong=unison();wrong.getJSONObject("data").put("videoId","https://evil/");check(reference(wrong)==null,"reference is ID only");
-        JSONObject info=MultiMediaCheck.info();String pkg="org.smarttube.beta";
-        info.put("source",pkg).put("sources",new JSONArray().put(MultiMediaCheck.choice(MultiMediaCheck.A,pkg))).put("youtubeId",VIDEO);
-        check(MultiMediaCheck.parse(info).youtubeId.equals(VIDEO),"video metadata crosses bridge packet");
-        MultiMediaCheck.rejects(info.put("youtubeId","../bad"),"bad video packet");count++;
-        MultiMediaCheck.rejects(MultiMediaCheck.info().put("youtubeId",VIDEO),"video on non YouTube source");count++;
-        check(MultiMediaCheck.parse(MultiMediaCheck.info()).youtubeId.isEmpty(),"old helper packet compatible");
         LiveLyrics live=new LiveLyrics((lyrics,status)->{});
         try {
             live.setTrack("Song","Artist","","",VIDEO,10000);String first=key(live);

@@ -10,7 +10,7 @@ Set-Location -LiteralPath $PSScriptRoot
 $tc = Resolve-LiquidToolchain -RepoRoot $PSScriptRoot
 function Check { if ($LASTEXITCODE -ne 0) { throw 'Build failed' } }
 
-# Verify pinned Kuromoji & SnakeYAML libraries (run scripts\fetch-libs.ps1 first if missing)
+# Verify pinned SnakeYAML library (run scripts\fetch-libs.ps1 first if missing)
 & python package-reading.py
 Check
 $readingLibraries = @(Get-ChildItem libs -Filter '*.jar' | ForEach-Object FullName)
@@ -37,7 +37,7 @@ New-Item -ItemType Directory -Force build\tmp, build\stubs, build\production, bu
 $env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$PSScriptRoot\build\tmp"
 
 $stubs = @(Get-ChildItem stubs, stubs-extra -Recurse -Filter '*.java' | ForEach-Object FullName)
-$sources = @(Get-ChildItem src -Recurse -Filter '*.java' | ForEach-Object FullName) + @((Join-Path $PSScriptRoot 'bridge\SpotifyMediaBridge.java'))
+$sources = @(Get-ChildItem src -Recurse -Filter '*.java' | ForEach-Object FullName)
 
 & $tc.Javac -encoding UTF-8 -source 8 -target 8 -classpath $tc.AndroidJar -d build\stubs @stubs
 Check
@@ -101,8 +101,6 @@ with zipfile.ZipFile('build/unsigned.apk', 'a') as z:
         z.write(str(p), target, compress_type=zipfile.ZIP_DEFLATED)
 '@
 & python -c $packDex
-Check
-& python package-reading.py build/unsigned.apk
 Check
 
 & "$($tc.BuildTools)\zipalign.exe" -f -P 16 4 build\unsigned.apk build\aligned.apk

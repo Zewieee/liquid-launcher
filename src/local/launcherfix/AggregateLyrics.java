@@ -54,6 +54,8 @@ final class AggregateLyrics {
         if(first==null || first.size()==0)return next;if(next==null || next.size()==0)return first;
         int a=first.hasWords() ? 3 : first.isSynced() ? 2 : 1,b=next.hasWords() ? 3 : next.isSynced() ? 2 : 1;
         if(b!=a)return b>a ? next : first;
+        int richA=first.tierRichness(), richB=next.tierRichness();
+        if(richB!=richA)return richB>richA ? next : first;
         if(first.quality()>0 && next.quality()>0 && next.quality()>=first.quality()+35)return next;
         return first;
     }

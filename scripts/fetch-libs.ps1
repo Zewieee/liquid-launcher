@@ -12,9 +12,7 @@ $bases = @(
     'https://maven-central.storage-download.googleapis.com/maven2/'
 )
 $paths = @{
-    'kuromoji-core-0.9.0.jar'   = 'com/atilika/kuromoji/kuromoji-core/0.9.0/kuromoji-core-0.9.0.jar'
-    'kuromoji-ipadic-0.9.0.jar' = 'com/atilika/kuromoji/kuromoji-ipadic/0.9.0/kuromoji-ipadic-0.9.0.jar'
-    'snakeyaml-2.7.jar'         = 'org/yaml/snakeyaml/2.7/snakeyaml-2.7.jar'
+    'snakeyaml-2.7.jar' = 'org/yaml/snakeyaml/2.7/snakeyaml-2.7.jar'
 }
 
 foreach ($name in $paths.Keys) {

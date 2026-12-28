@@ -69,8 +69,12 @@ final class LanCompanionServer implements Closeable {
     }
 
     void start() throws IOException {
+        start(null);
+    }
+
+    void start(InetAddress bindAddress) throws IOException {
         if (closed) throw new IOException("Server already closed");
-        serverSocket = new ServerSocket(0, 8);
+        serverSocket = bindAddress == null ? new ServerSocket(0, 8) : new ServerSocket(0, 8, bindAddress);
         acceptThread = new Thread(this::acceptLoop, "liquid-lan-http");
         acceptThread.setDaemon(true);
         acceptThread.start();
@@ -108,16 +112,19 @@ final class LanCompanionServer implements Closeable {
     }
 
     private void acceptLoop() {
+        // close() nulls the field: read it once so a racing close cannot NPE this thread.
+        final ServerSocket ss = serverSocket;
+        if (ss == null) return;
         while (!closed) {
             try {
-                final Socket client = serverSocket.accept();
+                final Socket client = ss.accept();
                 try {
                     requestPool.execute(() -> handleClient(client));
                 } catch (RejectedExecutionException busy) {
                     try { client.close(); } catch (IOException ignored) {}
                 }
-            } catch (IOException ignored) {
-                if (closed) break;
+            } catch (IOException | RuntimeException ignored) {
+                if (closed || ss.isClosed()) break;
             }
         }
     }
@@ -137,6 +144,9 @@ final class LanCompanionServer implements Closeable {
             if (requestLine == null || requestLine.isEmpty()) return;
 
             long contentLength = -1L;
+            String hostHeader = null;
+            String originHeader = null;
+            String secFetchSite = null;
             String header;
             int headerCount = 0;
             while ((header = readLine(in, 4096)) != null && !header.isEmpty()) {
@@ -147,14 +157,26 @@ final class LanCompanionServer implements Closeable {
                 int colon = header.indexOf(':');
                 if (colon > 0) {
                     String key = header.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                    String val = header.substring(colon + 1).trim();
                     if ("content-length".equals(key)) {
                         try {
-                            contentLength = Long.parseLong(header.substring(colon + 1).trim());
+                            contentLength = Long.parseLong(val);
                         } catch (NumberFormatException ignored) {
                             contentLength = -1L;
                         }
+                    } else if ("host".equals(key)) {
+                        hostHeader = val;
+                    } else if ("origin".equals(key)) {
+                        originHeader = val;
+                    } else if ("sec-fetch-site".equals(key)) {
+                        secFetchSite = val;
                     }
                 }
+            }
+
+            if (!LanCompanionProtocol.isValidHostHeader(hostHeader, s.getLocalPort())) {
+                writeText(out, 403, "Forbidden", "text/plain; charset=utf-8", "Invalid Host header");
+                return;
             }
 
             LanCompanionProtocol.Route route = LanCompanionProtocol.parseRoute(requestLine, sessionToken);
@@ -186,6 +208,10 @@ final class LanCompanionServer implements Closeable {
                 return;
             }
             if (route.kind == LanCompanionProtocol.Route.KIND_UPLOAD) {
+                if (LanCompanionProtocol.isCrossOriginBrowserRequest(originHeader, secFetchSite, hostHeader)) {
+                    writeText(out, 403, "Forbidden", "text/plain; charset=utf-8", "Cross-origin upload blocked");
+                    return;
+                }
                 handleUploadStream(in, out, route, contentLength);
             }
         } catch (Throwable ignored) {}
@@ -221,7 +247,7 @@ final class LanCompanionServer implements Closeable {
                         int copy = Math.min(headerBuf.length - headerRead, n);
                         System.arraycopy(buf, 0, headerBuf, headerRead, copy);
                         headerRead += copy;
-                        if (headerRead >= 4) {
+                        if (headerRead >= headerBuf.length || remaining - n <= 0L) {
                             int magic = LanCompanionProtocol.sniffMagic(headerBuf, headerRead);
                             if (!matchesKind(route.uploadKind, magic, contentLength)) {
                                 writeText(out, 400, "Bad Request", "text/plain; charset=utf-8",
@@ -244,8 +270,9 @@ final class LanCompanionServer implements Closeable {
             String msg = callbacks.handleUpload(route.uploadKind, route.fileName, tmp);
             writeText(out, 200, "OK", "text/plain; charset=utf-8", msg == null ? "OK" : msg);
         } catch (IOException | RuntimeException e) {
+            android.util.Log.w("LanCompanion", "Upload failed", e);
             writeText(out, 400, "Bad Request", "text/plain; charset=utf-8",
-                e.getMessage() == null ? "Upload failed" : e.getMessage());
+                vi ? "Tải lên thất bại" : "Upload failed");
         } finally {
             if (tmp.exists()) tmp.delete();
         }
@@ -280,6 +307,8 @@ final class LanCompanionServer implements Closeable {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         String hdr = "HTTP/1.1 " + code + " " + reason + "\r\n"
             + "Content-Type: " + contentType + "\r\n"
+            + "Referrer-Policy: no-referrer\r\n"
+            + "X-Content-Type-Options: nosniff\r\n"
             + "Cache-Control: no-store\r\n"
             + "Content-Length: " + bytes.length + "\r\n"
             + "Connection: close\r\n\r\n";

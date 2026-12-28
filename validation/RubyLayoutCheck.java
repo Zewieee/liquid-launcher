@@ -3,7 +3,7 @@ package local.launcherfix;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 
-/** Verifies per-token Japanese ruby alignment, sokuon gemination, wrapping, and karaoke prefix geometry. */
+/** Verifies RubyLyricsView layout wrapping, karaoke prefix width, cascade curves, and VSync gate without Kuromoji. */
 public final class RubyLayoutCheck {
     static int count;
     static void check(boolean ok, String name) {
@@ -11,60 +11,7 @@ public final class RubyLayoutCheck {
         count++;
     }
 
-    private static String joinSurfaces(Lyrics.Ruby[] rubies) {
-        StringBuilder sb = new StringBuilder();
-        for (Lyrics.Ruby r : rubies) sb.append(r.surface);
-        return sb.toString();
-    }
-
-    private static Lyrics.Ruby findSurface(Lyrics.Ruby[] rubies, String surface) {
-        if (rubies != null) for (Lyrics.Ruby r : rubies) if (surface.equals(r.surface)) return r;
-        return null;
-    }
-
     public static void main(String[] args) throws Exception {
-        String sample = String.join("\n",
-            "[00:01.00]言えないことも全部したいよ",
-            "[00:04.00]可愛いその表情で",
-            "[00:07.00]僕のことを殴って",
-            "[00:10.00]壊して",
-            "[00:13.00]プロポーズ - propose",
-            "[00:16.00]私の志"
-        );
-        Lyrics parsed = Lyrics.parse(sample).fromSource("LRCLIB").withCredit("https://example.com", "Author", "https://example.com/u");
-        Lyrics converted = JapaneseRomaji.convert(parsed);
-
-        // 1. Surface conservation & attribution preservation across all lines.
-        check(converted.source().equals("LRCLIB") && converted.contributor().equals("Author"), "metadata preserved");
-        for (int i = 0; i < converted.size(); i++) {
-            Lyrics.Ruby[] rubies = converted.rubiesAt(i);
-            check(rubies != null && rubies.length > 0, "rubies generated for line " + i);
-            check(joinSurfaces(rubies).equals(converted.at(i)), "exact surface conservation line " + i);
-        }
-
-        // 2. Reference song token-level ruby accuracy (matching Mochy Music reference).
-        Lyrics.Ruby[] line1 = converted.rubiesAt(1); // 可愛いその表情で
-        check(findSurface(line1, "可愛い") != null && "kawaii".equals(findSurface(line1, "可愛い").romaji), "kawaii ruby");
-        check(findSurface(line1, "その") != null && "sono".equals(findSurface(line1, "その").romaji), "sono ruby");
-        check(findSurface(line1, "表情") != null && "hyoujou".equals(findSurface(line1, "表情").romaji), "hyoujou ruby");
-        check(findSurface(line1, "で") != null && "de".equals(findSurface(line1, "で").romaji), "particle de ruby");
-
-        // 3. Cross-token sokuon gemination (殴っ + て -> nagut + te) & particle を -> o.
-        Lyrics.Ruby[] line2 = converted.rubiesAt(2); // 僕のことを殴って
-        check(findSurface(line2, "を") != null && "o".equals(findSurface(line2, "を").romaji), "particle wo -> o ruby");
-        check(findSurface(line2, "殴っ") != null && "nagut".equals(findSurface(line2, "殴っ").romaji), "sokuon stem nagut");
-        check(findSurface(line2, "て") != null && "te".equals(findSurface(line2, "て").romaji), "attached te");
-
-        // 4. Mixed Japanese + Latin line omits redundant Latin ruby under English text.
-        Lyrics.Ruby[] mixed = converted.rubiesAt(4); // プロポーズ - propose
-        boolean katakanaHasRuby = false, latinOmitted = true;
-        for (Lyrics.Ruby r : mixed) {
-            if (r.surface.contains("プロポーズ") && "puropoozu".equals(r.romaji)) katakanaHasRuby = true;
-            if (r.surface.contains("propose") && !r.romaji.isEmpty()) latinOmitted = false;
-        }
-        check(katakanaHasRuby && latinOmitted, "mixed Japanese/Latin ruby policy");
-
-        // 5. Layout engine: non-overlapping romaji cells even when romaji is wider than single kanji (私の志).
         Paint jpPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         jpPaint.setTypeface(Typeface.DEFAULT_BOLD);
         jpPaint.setTextSize(48f);
@@ -72,8 +19,14 @@ public final class RubyLayoutCheck {
         roPaint.setTypeface(Typeface.DEFAULT);
         roPaint.setTextSize(20f);
 
+        // 1. Explicit ruby cell layout: non-overlapping romaji cells even when romaji is wider than single kanji.
+        Lyrics.Ruby[] manualRubies = new Lyrics.Ruby[]{
+            new Lyrics.Ruby(0, 1, "私", "watashi"),
+            new Lyrics.Ruby(1, 2, "の", "no"),
+            new Lyrics.Ruby(2, 3, "志", "kokorozashi")
+        };
         RubyLyricsView.LineBlock narrowKanji = RubyLyricsView.measureBlock(
-            converted.at(5), converted.rubiesAt(5), jpPaint, roPaint, 10f, 5f, 14f, 640, 4, null);
+            "私の志", manualRubies, jpPaint, roPaint, 10f, 5f, 14f, 640, 4, null);
         check(narrowKanji.rows.length == 1, "single row wide width");
         RubyLyricsView.Cell[] cells = narrowKanji.rows[0].cells;
         for (int j = 0; j + 1 < cells.length; j++) {
@@ -84,36 +37,37 @@ public final class RubyLayoutCheck {
             }
         }
 
-        // 6. Constrained width wrapping preserves codePoint sequence & stays within maxWidth.
+        // 2. Constrained width wrapping without dictionary rubies preserves codePoint sequence & stays within maxWidth.
+        String longLine = "言えないことも全部したいよ可愛いその表情で";
         RubyLyricsView.LineBlock wrapped = RubyLyricsView.measureBlock(
-            converted.at(0), converted.rubiesAt(0), jpPaint, roPaint, 10f, 5f, 14f, 360, 4, null);
+            longLine, null, jpPaint, roPaint, 10f, 5f, 14f, 360, 4, null);
         check(wrapped.rows.length >= 2, "long Japanese line wraps cleanly");
         int expectedCp = 0;
         for (RubyLyricsView.VisualRow row : wrapped.rows) {
-            check(row.hasRomaji && row.roBaseline > row.jpBaseline, "wrapped row retains ruby baseline");
+            check(!row.hasRomaji, "plain Japanese row has zero romaji baseline overhead");
             for (RubyLyricsView.Cell c : row.cells) {
                 check(c.x + c.cellW <= 360.5f, "wrapped cell within maxWidth");
                 check(c.cpStart == expectedCp, "contiguous codePoint start");
                 expectedCp = c.cpEnd;
             }
         }
-        check(expectedCp == converted.at(0).codePointCount(0, converted.at(0).length()), "all codePoints accounted for");
+        check(expectedCp == longLine.codePointCount(0, longLine.length()), "all codePoints accounted for");
 
-        // 7. Karaoke prefix width monotonic progression.
+        // 3. Karaoke prefix width monotonic progression.
         float p0 = RubyLyricsView.prefixWidth("言えない", 0.0, jpPaint);
         float pHalf = RubyLyricsView.prefixWidth("言えない", 1.5, jpPaint);
         float pFull = RubyLyricsView.prefixWidth("言えない", 4.0, jpPaint);
         check(p0 == 0f && pHalf > 0f && pFull > pHalf && Math.abs(pFull - jpPaint.measureText("言えない")) < 0.5f,
             "karaoke prefix width monotonic and exact");
 
-        // 8. Pure English line has zero romaji overhead height.
-        Lyrics eng = JapaneseRomaji.convert(Lyrics.parse("[00:01.00]Hello liquid glass world"));
-        check(eng.rubiesAt(0) == null, "pure English skips rubies");
+        // 4. Pure English line has zero romaji overhead height.
+        Lyrics eng = Lyrics.parse("[00:01.00]Hello liquid glass world");
+        check(eng.rubiesAt(0) == null, "pure English has null rubies");
         RubyLyricsView.LineBlock engBlock = RubyLyricsView.measureBlock(
             eng.at(0), eng.rubiesAt(0), jpPaint, roPaint, 10f, 5f, 14f, 640, 4, null);
         check(engBlock.rows.length == 1 && !engBlock.rows[0].hasRomaji, "English row compact height");
 
-        // 9. Mochy animation curves: staggered cascade order, monotonic non-overshooting bounds, C1 word lift, VSync gate.
+        // 5. Animation curves: staggered cascade order, monotonic non-overshooting bounds, C1 word lift, VSync gate.
         check(RubyLyricsView.cascadeProgress(0f, -1) == 0f && RubyLyricsView.cascadeProgress(0f, 0) == 0f
             && RubyLyricsView.cascadeProgress(0f, 3) == 0f, "cascade starts at 0");
         check(RubyLyricsView.cascadeProgress(1f, -1) == 1f && RubyLyricsView.cascadeProgress(1f, 0) == 1f

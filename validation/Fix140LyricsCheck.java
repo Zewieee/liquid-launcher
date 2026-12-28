@@ -37,30 +37,8 @@ public final class Fix140LyricsCheck {
         checks++;
     }
 
-    private static SpotifyMetadata.Response parsePacket(JSONObject info) throws Exception {
-        byte[] json = info.toString().getBytes(StandardCharsets.UTF_8);
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        DataOutputStream out = new DataOutputStream(bytes);
-        out.writeInt(0x4c4d4231);
-        out.writeInt(json.length);
-        out.write(json);
-        out.writeInt(0);
-        return SpotifyMetadata.parse(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())), "");
-    }
-
-    private static JSONObject basePacket() throws Exception {
-        return new JSONObject().put("version", 2).put("source", PKG).put("sessionId", SESSION)
-            .put("sources", new JSONArray().put(new JSONObject().put("id", SESSION).put("package", PKG)
-                .put("label", "BitChord TV").put("state", 3)))
-            .put("title", "Flower Flag").put("artist", "FELT").put("album", "")
-            .put("revision", SESSION + SESSION).put("spotifyId", "").put("youtubeId", VID)
-            .put("playback", new JSONObject().put("duration", 295000).put("position", 12000)
-                .put("updated", 10000).put("speed", 1).put("state", 3).put("actions", 7340029));
-    }
-
     public static void main(String[] args) throws Exception {
         Looper.prepareMainLooper();
-        final Handler main = new Handler(Looper.getMainLooper());
 
         // 1. Live lyric subtitle extraction
         check("遠い空の下で".equals(MediaSources.extractLiveLyric("♪ 遠い空の下で")), "BitChord note prefix extracted");
@@ -104,17 +82,6 @@ public final class Fix140LyricsCheck {
             "lyric subtitle does not pollute empty artist");
         snap1.art.recycle();
         art.recycle();
-
-        // 3. Bridge v2 packet parser liveLyric contract
-        SpotifyMetadata.Response parsedLive = parsePacket(basePacket().put("liveLyric", "遠い空の下で"));
-        check("遠い空の下で".equals(parsedLive.liveLyric), "bridge v2 packet carries liveLyric");
-        check(parsePacket(basePacket()).liveLyric.isEmpty(), "bridge v2 packet without liveLyric stays compatible");
-        try { parsePacket(basePacket().put("liveLyric", 123)); throw new AssertionError("non-string liveLyric accepted"); }
-        catch (IOException expected) { checks++; }
-        try { parsePacket(basePacket().put("liveLyric", String.join("", Collections.nCopies(513, "a")))); throw new AssertionError("oversized liveLyric accepted"); }
-        catch (IOException expected) { checks++; }
-        try { parsePacket(basePacket().put("liveLyric", "bad\u202Ebidi")); throw new AssertionError("bidi liveLyric accepted"); }
-        catch (IOException expected) { checks++; }
 
         // 4. YouTube / Doujin title cleanup & strict version preservation
         LyricMatch match = new LyricMatch();
@@ -225,31 +192,11 @@ public final class Fix140LyricsCheck {
         // Track switch clears old lines
         live.update(true, PKG, "BitChord TV", "New Track", "FELT", "UEBliYVwP4U", 200000L, "");
         check(latest[0] == null && latestIdx[0] == -1, "track change resets live lyric buffer");
-        // Japanese async ruby test (cold Kuromoji dictionary load on ARM32 TV can take ~2-4s)
-        final long jpStart = android.os.SystemClock.elapsedRealtime();
+        // Japanese live line delivered synchronously without Kuromoji worker thread
         live.update(true, PKG, "BitChord TV", "New Track", "FELT", "UEBliYVwP4U", 200000L, "遠い空の下で");
-        check(latest[0] != null && "遠い空の下で".equals(latest[0].at(0)), "Japanese line delivered immediately");
-        Runnable pollRuby = new Runnable() {
-            @Override public void run() {
-                try {
-                    boolean ready = latest[0] != null && latest[0].rubiesAt(0) != null && latest[0].rubiesAt(0).length > 0;
-                    long elapsed = android.os.SystemClock.elapsedRealtime() - jpStart;
-                    if (!ready && elapsed < 8000L) {
-                        main.postDelayed(this, 100L);
-                        return;
-                    }
-                    check(ready, "async Japanese ruby romaji enriches live line off UI thread (elapsedMs=" + elapsed + ")");
-                    live.close();
-                    System.out.println("FIX140_LYRICS_CHECK_OK cases=" + checks + " coldRubyMs=" + elapsed);
-                    System.out.flush();
-                    System.exit(0);
-                } catch (Throwable error) {
-                    error.printStackTrace(System.out);
-                    System.exit(1);
-                }
-            }
-        };
-        main.postDelayed(pollRuby, 100L);
-        Looper.loop();
+        check(latest[0] != null && "遠い空の下で".equals(latest[0].at(0)) && latest[0].rubiesAt(0) == null,
+            "Japanese live line delivered immediately without Kuromoji overhead");
+        live.close();
+        System.out.println("FIX140_LYRICS_CHECK_OK cases=" + checks);
     }
 }

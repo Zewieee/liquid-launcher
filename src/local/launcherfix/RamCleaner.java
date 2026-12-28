@@ -81,6 +81,14 @@ final class RamCleaner {
             activeMusicLabel = snap.response.sourceLabel();
             if (activeMusicLabel == null || activeMusicLabel.isEmpty()) activeMusicLabel = activeMusicPkg;
         }
+        if (activeMusicPkg.isEmpty()) {
+            // Query DirectHub BEFORE MemoryTrimmer.trim(..., 80) tears down idle media bindings.
+            String[] directActive = SpotifyMetadata.activeDirectPackageAndLabel();
+            if (directActive != null) {
+                activeMusicPkg = directActive[0];
+                activeMusicLabel = directActive[1];
+            }
+        }
         final String protectedMusicPkg = activeMusicPkg;
         final String protectedMusicLabel = activeMusicLabel;
 
@@ -97,8 +105,8 @@ final class RamCleaner {
         WORKER.execute(() -> {
             String musicPkg = protectedMusicPkg;
             String musicLabel = protectedMusicLabel;
-            if (musicPkg.isEmpty() && SpotifyBridgeProvider.isConnected()) {
-                String[] active = SpotifyMetadata.activeBridgePackageAndLabel();
+            if (musicPkg.isEmpty()) {
+                String[] active = SpotifyMetadata.activeDirectPackageAndLabel();
                 if (active != null) {
                     musicPkg = active[0];
                     musicLabel = active[1];
@@ -111,11 +119,13 @@ final class RamCleaner {
                 String launcherPkg = app.getPackageName();
                 String imePkg = resolveDefaultImePackage(app);
                 if (am != null) {
-                    LinkedHashSet<String> targets = collectCleanablePackages(app, am, launcherPkg, musicPkg, imePkg);
+                    java.util.HashSet<String> running = new java.util.HashSet<>();
+                    LinkedHashSet<String> targets = collectCleanablePackages(app, am, launcherPkg, musicPkg, imePkg, running);
                     for (String pkg : targets) {
                         try {
                             am.killBackgroundProcesses(pkg);
-                            closedApps++;
+                            // Installed-but-idle apps are also asked to stop; only count real processes.
+                            if (running.contains(pkg)) closedApps++;
                         } catch (RuntimeException ignored) {}
                     }
                 }
@@ -143,7 +153,8 @@ final class RamCleaner {
     }
 
     private static LinkedHashSet<String> collectCleanablePackages(Context app, ActivityManager am,
-                                                                  String launcherPkg, String musicPkg, String imePkg) {
+                                                                  String launcherPkg, String musicPkg, String imePkg,
+                                                                  java.util.Set<String> running) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         try {
             List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
@@ -154,6 +165,7 @@ final class RamCleaner {
                     for (String pkg : proc.pkgList) {
                         if (!RamCleanerPolicy.shouldPreservePackage(pkg, launcherPkg, musicPkg, imePkg)) {
                             out.add(pkg);
+                            running.add(pkg);
                         }
                     }
                 }

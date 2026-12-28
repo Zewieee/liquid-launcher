@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   provider-health:
-    name: Check 7 Parallel HTTPS Lyric Providers
+    name: Check Active Parallel HTTPS Lyric Providers
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

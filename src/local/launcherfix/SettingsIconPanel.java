@@ -11,8 +11,8 @@ import com.gathin.tvhome.SettingsPopup;
 
 /** Reuses the native controls and callbacks; only their presentation changes. */
 public final class SettingsIconPanel {
-    private static final int WALLPAPER=0, ANIMATION=1, EFFECTS=2, TRANSITION=3,
-            AMBIENT=4, ICONS=5, TINT=6, DOCK=7, SOUND=8, TV=9, COLUMNS=10, OPACITY=11;
+    private static final int WALLPAPER=0, TRANSITION=1, AMBIENT=2,
+            ICONS=3, TINT=4, DOCK=5, TV=6, COLUMNS=7;
     private final SettingsPopup popup;
     private final float dp;
 
@@ -29,26 +29,27 @@ public final class SettingsIconPanel {
         View tintView = panel.findViewWithTag(WallpaperIcons.TAG);
         if (!(tintView instanceof TextView) || !(tintView.getParent() instanceof LinearLayout)) return;
         LinearLayout right = (LinearLayout) tintView.getParent();
-        if (right.getChildCount() < 3 || popup.columnChips == null || popup.dockChips == null
-                || popup.columnChips.length < 4 || popup.dockChips.length < 4) return;
+        if (right.getChildCount() < 3 || popup.columnChips == null || popup.columnChips.length < 4) return;
         View transView = panel.findViewWithTag(CrystalSoundEngine.TAG_TRANSITION_SETTING);
         View ambientView = panel.findViewWithTag(CrystalSoundEngine.TAG_AMBIENT_SETTING);
-        View soundView = panel.findViewWithTag(CrystalSoundEngine.TAG_SETTING);
         View r0 = right.getChildAt(0), r1 = right.getChildAt(1), r2 = right.getChildAt(2);
-        if (!(transView instanceof TextView) || !(ambientView instanceof TextView) || !(soundView instanceof TextView)
+        if (!(transView instanceof TextView) || !(ambientView instanceof TextView)
                 || !(r0 instanceof TextView) || !(r1 instanceof TextView) || !(r2 instanceof TextView)
-                || popup.wallpaperRow == null || popup.animationsRow == null || popup.advancedRow == null) return;
-        TextView[] actions={popup.wallpaperRow,popup.animationsRow,popup.advancedRow,
-            (TextView)transView,(TextView)ambientView,
-            (TextView)r0,(TextView)tintView,
-            (TextView)r1,(TextView)soundView,
-            (TextView)r2};
+                || popup.wallpaperRow == null) return;
+
+        // 7 active tiles arranged as 4-over-3 bento rows:
+        // Row 0: Wallpaper, Transition, Ambient, Icons
+        // Row 1: Wallpaper-colored icons (toggle), Edit Dock, TV Settings
+        TextView[] actions={
+            popup.wallpaperRow, (TextView)transView, (TextView)ambientView, (TextView)r0,
+            (TextView)tintView, (TextView)r1, (TextView)r2
+        };
         for(TextView view:popup.columnChips) detach(view);
-        for(TextView view:popup.dockChips) detach(view);
         for(TextView view:actions) detach(view);
+        detachAllChildrenDeep(panel);
         panel.removeAllViews();
         panel.setPadding(px(20),px(16),px(20),px(20));
-        int width=Math.min(px(640),popup.activity.getResources().getDisplayMetrics().widthPixels-px(64));
+        int width=Math.min(px(500),popup.activity.getResources().getDisplayMetrics().widthPixels-px(64));
         int contentWidth=width-px(40);
 
         ImageView heading=new ImageView(popup.activity);
@@ -90,31 +91,36 @@ public final class SettingsIconPanel {
         panel.addView(header,new LinearLayout.LayoutParams(contentWidth,px(48)));
 
         LinearLayout choices=new LinearLayout(popup.activity);
-        LinearLayout.LayoutParams choicesLp=new LinearLayout.LayoutParams(contentWidth,px(64));
+        LinearLayout.LayoutParams choicesLp=new LinearLayout.LayoutParams(contentWidth,px(60));
         choicesLp.topMargin=px(12);
         panel.addView(choices,choicesLp);
-        optionGroup(choices,popup.columnChips,COLUMNS,0);
-        optionGroup(choices,popup.dockChips,OPACITY,12);
+        optionGroup(choices,popup.columnChips);
 
-        for(int row=0;row<2;row++) {
+        int[] rowCounts={4,3};
+        int offset=0;
+        for(int row=0;row<rowCounts.length;row++) {
+            int count=rowCounts[row];
             LinearLayout line=new LinearLayout(popup.activity);
             LinearLayout.LayoutParams lineLp=new LinearLayout.LayoutParams(contentWidth,px(80));
-            lineLp.topMargin=px(row==0?20:8);
+            lineLp.topMargin=px(row==0?18:8);
             panel.addView(line,lineLp);
-            for(int col=0;col<5;col++) {
-                int index=row*5+col;
+            for(int col=0;col<count;col++) {
+                int index=offset+col;
                 skin(actions[index],index,0);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);
                 if(col>0)lp.setMarginStart(px(8));
                 line.addView(actions[index],lp);
             }
+            offset+=count;
         }
 
-        // Explicit rows keep focus predictable, including a disabled advanced-effects tile.
-        View[] top=new View[8];
-        System.arraycopy(popup.columnChips,0,top,0,4);
-        System.arraycopy(popup.dockChips,0,top,4,4);
-        View[][] rows={{transferButton,fontButton},top,java.util.Arrays.copyOfRange(actions,0,5),java.util.Arrays.copyOfRange(actions,5,10)};
+        // Explicit D-pad rows across Header (2), Columns (4), Row 0 (4), and Row 1 (3).
+        View[][] rows={
+            {transferButton,fontButton},
+            popup.columnChips,
+            java.util.Arrays.copyOfRange(actions,0,4),
+            java.util.Arrays.copyOfRange(actions,4,7)
+        };
         for(int row=0;row<rows.length;row++)for(int col=0;col<rows[row].length;col++) {
             final int r=row,c=col;
             rows[row][col].setOnKeyListener((view,key,event)-> {
@@ -129,16 +135,16 @@ public final class SettingsIconPanel {
                 if(nextRow!=r) {
                     int len=rows[nextRow].length;
                     int anchorCol=Math.min(len-1,(int)((c+.5f)*len/rows[r].length));
-                    for(int offset=0;offset<len;offset++) {
-                        int rightCol=anchorCol+offset;
+                    for(int step=0;step<len;step++) {
+                        int rightCol=anchorCol+step;
                         if(rightCol<len) {
                             View target=rows[nextRow][rightCol];
                             if(target!=null&&target.getVisibility()==View.VISIBLE&&target.isEnabled()&&target.isFocusable()) {
                                 target.requestFocus();return true;
                             }
                         }
-                        if(offset>0) {
-                            int leftCol=anchorCol-offset;
+                        if(step>0) {
+                            int leftCol=anchorCol-step;
                             if(leftCol>=0) {
                                 View target=rows[nextRow][leftCol];
                                 if(target!=null&&target.getVisibility()==View.VISIBLE&&target.isEnabled()&&target.isFocusable()) {
@@ -164,24 +170,29 @@ public final class SettingsIconPanel {
         if(view!=null&&view.getParent() instanceof ViewGroup)((ViewGroup)view.getParent()).removeView(view);
     }
 
-    private void optionGroup(LinearLayout parent,TextView[] chips,int kind,int margin) {
+    private static void detachAllChildrenDeep(ViewGroup group) {
+        if(group==null)return;
+        for(int i=group.getChildCount()-1;i>=0;i--) {
+            View child=group.getChildAt(i);
+            if(child instanceof ViewGroup) detachAllChildrenDeep((ViewGroup)child);
+            group.removeViewAt(i);
+        }
+    }
+
+    private void optionGroup(LinearLayout parent,TextView[] chips) {
         LinearLayout group=new LinearLayout(popup.activity);
         group.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams groupLp=new LinearLayout.LayoutParams(0,-1,1);
-        groupLp.setMarginStart(px(margin));
-        parent.addView(group,groupLp);
+        parent.addView(group,new LinearLayout.LayoutParams(0,-1,1));
         ImageView icon=new ImageView(popup.activity);
-        icon.setImageDrawable(new ControlCenter.Glyph(kind==COLUMNS?ControlCenter.Glyph.ICON:ControlCenter.Glyph.DOCK,dp,24));
+        icon.setImageDrawable(new ControlCenter.Glyph(ControlCenter.Glyph.ICON,dp,24));
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         group.addView(icon,new LinearLayout.LayoutParams(px(28),px(32)));
         for(int i=0;i<chips.length;i++) {
             TextView chip=chips[i];
-            chip.setContentDescription(kind==COLUMNS?
-                t("Số ứng dụng mỗi hàng: ","Apps per row: ")+(i+4):
-                t("Độ đậm dock: ","Dock opacity: ")+SettingsPopup.DOCK_OPACITIES[i]+"%");
-            skin(chip,kind,kind==COLUMNS?i+4:SettingsPopup.DOCK_OPACITIES[i]);
+            chip.setContentDescription(t("Số ứng dụng mỗi hàng: ","Apps per row: ")+(i+4));
+            skin(chip,COLUMNS,i+4);
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,px(56),1);
-            lp.setMarginStart(px(6));group.addView(chip,lp);
+            lp.setMarginStart(px(8));group.addView(chip,lp);
         }
     }
 
@@ -199,8 +210,6 @@ public final class SettingsIconPanel {
     }
 
     private boolean on(int kind) {
-        if(kind==ANIMATION)return popup.animations;
-        if(kind==EFFECTS)return popup.advanced;
         return kind==TINT&&WallpaperIcons.enabled(popup.activity);
     }
 
@@ -230,9 +239,9 @@ public final class SettingsIconPanel {
             @Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host,info);
                 info.setText(null);
-                boolean toggle=kind==ANIMATION||kind==EFFECTS||kind==TINT;
-                info.setClassName(toggle?"android.widget.Switch":kind>=COLUMNS?"android.widget.RadioButton":"android.widget.Button");
-                info.setCheckable(toggle||kind>=COLUMNS);
+                boolean toggle=kind==TINT;
+                info.setClassName(toggle?"android.widget.Switch":kind==COLUMNS?"android.widget.RadioButton":"android.widget.Button");
+                info.setCheckable(toggle||kind==COLUMNS);
                 info.setChecked(toggle?on(kind):host.isSelected());
             }
         });
@@ -247,15 +256,14 @@ public final class SettingsIconPanel {
         Glyph(int kind,int value) {
             this.kind=kind;this.value=value;
             int resource=kind==WALLPAPER?ControlCenter.Glyph.WALLPAPER:
-                kind==ICONS?ControlCenter.Glyph.ICON:kind==DOCK?ControlCenter.Glyph.DOCK:
-                kind==SOUND?ControlCenter.Glyph.SOUND:-1;
+                kind==ICONS?ControlCenter.Glyph.ICON:kind==DOCK?ControlCenter.Glyph.DOCK:-1;
             stock=resource<0?null:new ControlCenter.Glyph(resource,dp,32);
             paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);
         }
         public void draw(Canvas canvas) {
             Rect bounds=getBounds();
-            boolean toggle=kind==ANIMATION||kind==EFFECTS||kind==TINT;
-            float size=Math.min(px(kind>=COLUMNS?34:32),Math.min(bounds.width()-px(8),bounds.height()-px(12)));
+            boolean toggle=kind==TINT;
+            float size=Math.min(px(kind==COLUMNS?34:32),Math.min(bounds.width()-px(8),bounds.height()-px(12)));
             if(size<=0f)return;
             int save=canvas.save();
             canvas.translate(bounds.exactCenterX()-size/2,bounds.exactCenterY()-size/2-(toggle?px(7):0));
@@ -269,21 +277,6 @@ public final class SettingsIconPanel {
                     box.set(2+col*step,9+row*9,2+col*step+step-1.6f,15+row*9);
                     canvas.drawRoundRect(box,1,1,paint);
                 }
-            } else if(kind==OPACITY) {
-                paint.setStyle(Paint.Style.FILL);
-                for(int row=0;row<3;row++)for(int col=0;col<4;col++) {
-                    paint.setColor((row+col)%2==0?0xff344454:0xff8090a0);
-                    canvas.drawRect(4+col*6,7+row*6,10+col*6,13+row*6,paint);
-                }
-                paint.setColor(Color.argb(Math.round(255*value/100f),245,249,255));
-                box.set(4,7,28,25);canvas.drawRect(box,paint);
-                paint.setStyle(Paint.Style.STROKE);paint.setColor(ReferenceControlPanel.TEXT);
-                canvas.drawRoundRect(box,3,3,paint);
-            } else if(kind==ANIMATION) {
-                canvas.drawLine(2,10,10,10,paint);canvas.drawLine(4,16,9,16,paint);canvas.drawLine(2,22,10,22,paint);
-                path.reset();path.moveTo(14,6);path.lineTo(29,16);path.lineTo(14,26);path.close();canvas.drawPath(path,paint);
-            } else if(kind==EFFECTS) {
-                star(canvas,13,17,10);star(canvas,26,6,4);star(canvas,26,26,3);
             } else if(kind==TRANSITION) {
                 box.set(2,6,15,26);canvas.drawRoundRect(box,3,3,paint);
                 box.set(20,3,30,23);canvas.drawRoundRect(box,3,3,paint);

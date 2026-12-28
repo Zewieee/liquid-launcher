@@ -24,7 +24,7 @@ public final class DockGlass {
     }
 
     public static boolean draw(Canvas canvas, RectF bounds, float radius, float density, int style) {
-        return style == 1;
+        return true;
     }
 
     public static Drawable clock(float density) {
